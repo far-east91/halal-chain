@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HalalChain — Staff portal</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/logo.svg">
+</head>
+<body>
+<header class="top">
+  <img src="/static/logo.svg" width="30" height="30" alt="">
+  <div><b>HalalChain</b> <small>Staff portal</small></div>
+  <nav id="nav">
+    <a href="#overview">Overview</a><a href="#authority">Halal authority</a><a href="#slaughter">Slaughterhouse</a>
+    <a href="#process">Processing &amp; labels</a><a href="#ledger">Ledger</a><a href="/">Consumer view</a>
+  </nav>
+</header>
+<main class="wide" id="main"></main>
+<footer>Proof of concept: one validator node, and the node holds every organisation's signing key (simulated wallets).</footer>
+<script src="/static/common.js"></script>
+<script src="/static/diagram.js"></script>
+<script>
+let S = null;
+const main = document.getElementById('main');
+const today = () => S.today;
+const orgName = id => (S.facilities.find(f => f.org_id === id) || {}).name || (S.authority.org_id === id ? S.authority.name : id);
+const opts = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`).join('');
+const orgsBy = roles => S.facilities.filter(f => roles.includes(f.role)).map(f => [f.org_id, `${f.name} (${f.org_id})`]);
+
+async function load() { S = await api('/api/portal/state'); }
+async function route() {
+  await load();
+  const tab = (location.hash || '#overview').slice(1);
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + tab));
+  main.innerHTML = integrityBanner() + ({ overview, authority, slaughter, process, ledger }[tab] || overview)();
+  (bind[tab] || (() => {}))();
+  labelCells();
+}
+// Copy each column header into its cells so tables can collapse into cards on phones
+function labelCells() {
+  main.querySelectorAll('table').forEach(t => {
+    const hs = [...t.querySelectorAll('tr:first-child th')].map(th => th.textContent);
+    t.classList.add('stack');
+    t.querySelectorAll('tr').forEach(tr => [...tr.children].forEach((td, i) => td.tagName === 'TD' && td.setAttribute('data-label', hs[i] || '')));
+  });
+}
+window.onhashchange = route;
+
+function integrityBanner() {
+  if (!S.integrity.length) return '';
+  return `<div class="verdict v-fail"><div class="ic">⚠</div><div><b>Ledger tampering detected</b>
+    ${S.integrity.map(esc).join('<br>')}<br><span class="small">Writes are frozen. Go to Ledger → Reset demo to restore.</span></div></div>`;
+}
+
+// ---------------------------------------------------------------- overview
+function overview() {
+  const rows = S.facilities.map(f => {
+    const c = f.certs.map(c => `<div>${esc(c.cert_no)} <span class="pill ${c.status === 'active' ? 'p-ok' : 'p-fail'}">${c.status}</span>
+      <div class="small mut">${c.scope.join(', ')} · to ${c.valid_to}</div></div>`).join('') || '<span class="mut">—</span>';
+    const a = f.audits[0];
+    const au = a ? `${a.date} <span class="pill ${a.result === 'PASS' ? 'p-ok' : 'p-fail'}">${a.result}</span>
+      ${f.audit_due ? `<div class="small mut">next due by ${f.audit_due}${f.audit_due < today() ? ' — <b style="color:var(--r)">OVERDUE</b>' : ''}</div>` : ''}` : '<span class="mut">never</span>';
+    return `<tr><td><b>${esc(f.name)}</b><div class="small mut">${esc(f.org_id)} · ${esc(f.state)}</div></td>
+      <td>${esc(f.role)}</td><td>${f.role === 'retailer' || f.role === 'distributor' ? '<span class="mut">not required</span>' : c}</td>
+      <td>${f.role === 'retailer' || f.role === 'distributor' ? '' : au}</td>
+      <td>${f.standing === 'n/a' ? '' : f.standing === 'ok' ? '<span class="pill p-ok">May produce halal</span>' : '<span class="pill p-fail">May NOT produce halal</span>'}</td></tr>`;
+  }).join('');
+  const lots = S.items.filter(i => i.kind === 'lot');
+  return `<div class="card"><h2>Facilities on the network</h2>
+    <p class="small mut" style="margin-top:0">Today ${today()}. A facility may produce halal meat only while its certificate covers the species/activity and its latest halal inspection is a PASS no older than ${S.config.max_audit_age_days} days.</p>
+    <div style="overflow-x:auto"><table><tr><th>Facility</th><th>Role</th><th>Halal certificate</th><th>Latest inspection</th><th>Today</th></tr>${rows}</table></div></div>
+    <div class="card"><h2>Product lots (${lots.length})</h2><div class="scroll"><table><tr><th>Code</th><th>Product</th><th>Made by</th><th>Date</th><th>Now held by</th><th></th></tr>
+    ${lots.map(l => `<tr><td class="mono">${esc(l.id)}</td><td>${esc(l.product_name)}</td><td>${esc(orgName(l.org_id))}</td><td>${l.date}</td><td>${esc(orgName(l.holder))}</td>
+      <td><a href="/v/${encodeURIComponent(l.id)}" target="_blank">verify ↗</a></td></tr>`).join('')}</table></div>
+    <p class="small mut">Ledger height: ${S.height} blocks · ${S.integrity.length ? 'INTEGRITY FAILED' : 'all hashes and signatures valid'}</p></div>`;
+}
+
+// ---------------------------------------------------------------- authority
+function authority() {
+  const all = S.facilities.map(f => [f.org_id, `${f.name} (${f.org_id})`]);
+  const certs = S.facilities.flatMap(f => f.certs.map(c => [c.cert_no, `${c.cert_no} — ${f.name} [${c.status}]`]));
+  const sc = S.config.scopes.map(s => `<label style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;color:var(--ink)"><input type="checkbox" name="scope" value="${s}" style="width:auto">${s}</label>`).join('');
+  return `<p class="mut">Signing as <b>${esc(S.authority.name)}</b>. Only this key may certify, inspect or suspend.</p>
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
+  <form class="card" data-type="RECORD_AUDIT"><h2>Record halal inspection</h2><div class="grid">
+    <label>Facility<select name="org_id">${opts(orgsBy(['slaughterhouse', 'processor']))}</select></label>
+    <label>Inspection ID<input name="audit_id" placeholder="AUD-SEL-0300"></label>
+    <label>Date<input type="date" name="date" value="${today()}"></label>
+    <label>Result<select name="result"><option>PASS</option><option>FAIL</option></select></label>
+    <label>Inspector<input name="inspector" placeholder="Officer name / ID"></label></div>
+    <label style="margin-top:8px">Findings<input name="findings" placeholder="No non-conformance"></label>
+    <p><button>Sign &amp; record</button></p></form>
+  <form class="card" data-type="CERT_STATUS"><h2>Suspend / reinstate / revoke certificate</h2><div class="grid">
+    <label>Certificate<select name="cert_no">${opts(certs)}</select></label>
+    <label>Action<select name="_action"><option value="SUSPEND_CERT">Suspend</option><option value="REINSTATE_CERT">Reinstate</option><option value="REVOKE_CERT">Revoke</option></select></label>
+    <label>Effective date<input type="date" name="effective_date" value="${today()}"></label></div>
+    <label style="margin-top:8px">Reason<input name="reason" placeholder="e.g. Failed inspection AUD-…"></label>
+    <p><button class="danger">Sign &amp; record</button></p></form>
+  <form class="card" data-type="ISSUE_CERT"><h2>Issue halal certificate</h2><div class="grid">
+    <label>Facility<select name="org_id">${opts(orgsBy(['slaughterhouse', 'processor']))}</select></label>
+    <label>Certificate no.<input name="cert_no" placeholder="MYH-SEL-26-0500"></label>
+    <label>Valid from<input type="date" name="valid_from" value="${today()}"></label>
+    <label>Valid to<input type="date" name="valid_to"></label></div>
+    <div style="margin-top:8px"><span class="small mut">Scope</span><br>${sc}</div>
+    <p><button>Sign &amp; issue</button></p></form>
+  <form class="card" data-type="REGISTER_SLAUGHTERMAN"><h2>Register halal slaughterman</h2><div class="grid">
+    <label>Slaughterman ID<input name="slaughterman_id" placeholder="SM-0004"></label>
+    <label>Name<input name="name"></label>
+    <label>Slaughterhouse<select name="org_id">${opts(orgsBy(['slaughterhouse']))}</select></label>
+    <label>Licence valid to<input type="date" name="valid_to"></label>
+    <label>Certificate no.<input name="licence_no" placeholder="SPH-SEL-2026-200"></label></div>
+    <div class="grid" style="margin-top:8px">
+    <label>Passport photo (JPG/PNG)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="user"></label>
+    <label>Slaughterer certificate (JPG/PNG/PDF)<input type="file" name="cert_doc" accept="image/jpeg,image/png,image/webp,application/pdf"></label></div>
+    <p class="small mut">Files are kept off-chain. Their SHA-256 fingerprint is signed onto the ledger, so any later change to a file is detected.</p>
+    <p><button>Sign &amp; register</button></p></form>
+  <form class="card" data-type="UPDATE_SLAUGHTERMAN"><h2>Renew licence / update photo &amp; certificate</h2><div class="grid">
+    <label>Slaughterman<select name="slaughterman_id">${opts(S.slaughtermen.map(m => [m.slaughterman_id, `${m.name} (${m.slaughterman_id})`]))}</select></label>
+    <label>New valid-to (optional)<input type="date" name="valid_to"></label>
+    <label>New certificate no. (optional)<input name="licence_no"></label></div>
+    <div class="grid" style="margin-top:8px">
+    <label>Passport photo (JPG/PNG)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="user"></label>
+    <label>Slaughterer certificate (JPG/PNG/PDF)<input type="file" name="cert_doc" accept="image/jpeg,image/png,image/webp,application/pdf"></label></div>
+    <p class="small mut">Files are kept off-chain. Their SHA-256 fingerprint is signed onto the ledger, so any later change to a file is detected.</p>
+    <p><button>Sign &amp; update</button></p></form>
+  <form class="card" data-type="REGISTER_ORG"><h2>Register organisation</h2><div class="grid">
+    <label>Organisation ID<input name="org_id" placeholder="RPH-PRK-004"></label>
+    <label>Name<input name="name"></label>
+    <label>Role<select name="role">${opts(S.config.roles.map(r => [r, r]))}</select></label>
+    <label>State<input name="state" placeholder="Perak"></label></div>
+    <label style="margin-top:8px">Address<input name="address"></label>
+    <p class="small mut">A signing key pair is generated for the organisation; its public key is written on-chain.</p>
+    <p><button>Sign &amp; register</button></p></form>
+  </div>
+  <div class="card"><h2>Licensed slaughtermen (${S.slaughtermen.length})</h2><table>
+    <tr><th>Photo</th><th>Name</th><th>Premises</th><th>Certificate</th><th>Valid to</th><th>Files</th><th></th></tr>
+    ${S.slaughtermen.map(m => `<tr><td>${m.photo_hash ? `<img src="/files/${m.photo_hash}" alt="" style="width:42px;height:54px;object-fit:cover;border-radius:4px;border:1px solid var(--line)">` : '👤'}</td>
+      <td><b>${esc(m.name)}</b><div class="small mut">${esc(m.slaughterman_id)}</div></td><td>${esc(orgName(m.org_id))}</td>
+      <td>${esc(m.licence_no || '—')}</td><td>${esc(m.valid_to)} ${m.valid_to >= today() ? '<span class="pill p-ok">✓ valid</span>' : '<span class="pill p-fail">✗ expired</span>'}</td>
+      <td class="small">${['photo', 'cert_doc'].map(k => `${k === 'photo' ? 'Photo' : 'Certificate'}: ${m[k + '_status'] === 'ok' ? '✓' : m[k + '_status'] ? '✗ ' + m[k + '_status'] : '—'}`).join('<br>')}</td>
+      <td><button type="button" class="sec" data-smv="${esc(m.slaughterman_id)}" style="padding:5px 10px;min-height:0">View</button></td></tr>`).join('')}</table></div>`;
+}
+
+// ---------------------------------------------------------------- slaughterhouse
+let actS = null;
+function slaughter() {
+  const list = orgsBy(['slaughterhouse']);
+  actS = actS || list[0][0];
+  const sm = S.slaughtermen.filter(s => s.org_id === actS).map(s => [s.slaughterman_id, `${s.name} (${s.slaughterman_id}, to ${s.valid_to})`]);
+  const f = S.facilities.find(x => x.org_id === actS);
+  const held = S.items.filter(i => i.holder === actS);
+  return `<div class="card row"><label style="flex:1">Acting as (signing key)<select id="actS">${opts(list, actS)}</select></label>
+    <div>${pill(f.standing)}</div></div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
+  <form class="card" data-type="SLAUGHTER_BATCH" data-actor="${esc(actS)}"><h2>Record slaughter batch</h2><div class="grid">
+    <label>Batch ID<input name="batch_id" placeholder="${esc(actS.split('-')[1] || 'B')}-${today().replaceAll('-', '').slice(2)}-01"></label>
+    <label>Species<select name="species">${opts(S.config.species.map(s => [s, s]))}</select></label>
+    <label>Head count<input type="number" name="head_count" min="1" value="100"></label>
+    <label>Slaughter date<input type="date" name="slaughter_date" value="${today()}"></label>
+    <label>Slaughterman<select name="slaughterman_id">${opts(sm)}</select></label>
+    <label>Method<select name="method"><option>manual</option><option>machine-assisted</option></select></label></div>
+    <p class="small mut">Records more than ${S.config.max_recording_delay_days} days late are rejected, so a suspended facility cannot backdate batches.</p>
+    <p><button>Sign &amp; record</button></p><div class="precheck"></div></form>
+  ${transferForm(actS, held)}
+  </div>${heldTable(held)}`;
+}
+
+function transferForm(actor, held) {
+  const others = S.facilities.filter(f => f.org_id !== actor).map(f => [f.org_id, `${f.name} (${f.role})`]);
+  return `<form class="card" data-type="TRANSFER" data-actor="${esc(actor)}"><h2>Hand over to next party</h2><div class="grid">
+    <label>Item<select name="item_id">${opts(held.map(i => [i.id, `${i.id} ${i.product_name || i.species || ''}`]))}</select></label>
+    <label>To<select name="to">${opts(others)}</select></label>
+    <label>Date<input type="date" name="date" value="${today()}"></label></div>
+    <label style="margin-top:8px">Note<input name="note" placeholder="Truck / DO number"></label>
+    <p><button ${held.length ? '' : 'disabled'}>Sign &amp; transfer</button></p></form>`;
+}
+function heldTable(held) {
+  return `<div class="card"><h2>Items you hold (${held.length})</h2><div class="scroll"><table><tr><th>ID</th><th>Type</th><th>Date</th><th>Block</th><th></th></tr>
+    ${held.map(i => `<tr><td class="mono">${esc(i.id)}</td><td>${i.kind === 'batch' ? 'Slaughter batch · ' + esc(i.species) : esc(i.product_name)}</td><td>${i.date}</td><td>#${i.block}</td>
+    <td><a href="/v/${encodeURIComponent(i.id)}" target="_blank">check ↗</a></td></tr>`).join('')}</table></div></div>`;
+}
+
+// ---------------------------------------------------------------- processing
+let actP = null;
+function process() {
+  const list = orgsBy(['processor', 'slaughterhouse']);
+  actP = actP || list.find(x => x[0].startsWith('PRC'))?.[0] || list[0][0];
+  const f = S.facilities.find(x => x.org_id === actP);
+  const held = S.items.filter(i => i.holder === actP);
+  const inputs = held.map(i => `<label style="display:flex;gap:6px;color:var(--ink)"><input type="checkbox" name="inputs" value="${esc(i.id)}" style="width:auto">
+     ${esc(i.id)} <span class="mut">— ${i.kind === 'batch' ? esc(i.species) + ' batch' : esc(i.product_name)}, ${i.date}</span></label>`).join('') || '<p class="mut">You hold no batches. Transfer one to this facility first.</p>';
+  return `<div class="card row"><label style="flex:1">Acting as (signing key)<select id="actP">${opts(list, actP)}</select></label><div>${pill(f.standing)}</div></div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
+  <form class="card" data-type="PROCESS_LOT" data-actor="${esc(actP)}"><h2>Create product lot &amp; QR label</h2>
+    <div class="small mut">Made from:</div>${inputs}
+    <div class="grid" style="margin-top:8px">
+    <label>Product code (on QR)<input name="lot_id" placeholder="HC-2001"></label>
+    <label>Product name<input name="product_name" placeholder="Nugget Ayam 1kg"></label>
+    <label>Process date<input type="date" name="process_date" value="${today()}"></label>
+    <label>Best before<input type="date" name="expiry_date"></label>
+    <label>Packs in lot<input type="number" name="units" min="1"></label></div>
+    <p><button>Sign &amp; create</button></p><div class="precheck"></div></form>
+  ${transferForm(actP, held)}</div>
+  <div class="card"><h2>Print a label</h2><div class="row wrap"><select id="qrsel">${opts(S.items.filter(i => i.kind === 'lot').map(i => [i.id, `${i.id} — ${i.product_name}`]))}</select>
+    <button class="sec" id="qrbtn" type="button">Show QR</button></div><div id="qrout" style="margin-top:12px"></div></div>`;
+}
+function label(code, name) {
+  return `<div class="label-print"><img width="180" height="180" src="/api/qr?code=${encodeURIComponent(code)}&base=${encodeURIComponent(location.origin)}" alt="QR">
+    <div><b>${esc(name || '')}</b></div><div class="mono">${esc(code)}</div><div class="small mut">Scan to verify halal origin</div>
+    <div class="small"><a href="/v/${encodeURIComponent(code)}" target="_blank">${esc(location.origin)}/v/${esc(code)}</a></div></div>`;
+}
+
+// ---------------------------------------------------------------- ledger
+function ledger() {
+  return `<div class="card"><h2>Tamper test</h2>
+    <p class="small mut" style="margin-top:0">Simulates a rogue database admin editing a stored record directly (for example moving a slaughter date to before a suspension, or turning a FAIL inspection into PASS). The hash chain and signatures expose it immediately.</p>
+    <div class="row wrap"><select id="tblock"></select><button class="danger" id="tamper" type="button">Tamper with block</button>
+    <button class="sec" id="reset" type="button">Reset demo</button></div></div>
+    <div id="blocks" class="mut">Loading…</div>`;
+}
+async function loadBlocks() {
+  const r = await api('/api/portal/chain');
+  const bad = new Set(r.integrity.map(p => +(p.match(/#(\d+)/) || [])[1]));
+  document.getElementById('tblock').innerHTML = opts(r.blocks.filter(b => b.index > 0).map(b => [String(b.index), `#${b.index} ${b.txs[0].type} — ${b.txs[0].payload.batch_id || b.txs[0].payload.lot_id || b.txs[0].payload.audit_id || b.txs[0].payload.cert_no || b.txs[0].payload.org_id || b.txs[0].payload.item_id || ''}`]));
+  document.getElementById('blocks').innerHTML = r.blocks.map(b => {
+    const t = b.txs[0];
+    return `<div class="block ${bad.has(b.index) ? 'bad' : ''}"><div class="row" style="justify-content:space-between">
+      <div><b>#${b.index}</b> <span class="pill p-na">${t.type}</span> by <b>${esc(orgName(t.actor))}</b></div>
+      <span class="small mut">${b.timestamp.slice(0, 16).replace('T', ' ')} UTC</span></div>
+      <details><summary class="small">payload &amp; proofs</summary><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(t.payload, null, 1))}</pre>
+      <div class="mono">hash ${b.hash}<br>prev ${b.prev_hash}<br>merkle ${b.merkle_root}<br>tx ${t.tx_id}<br>signature ${t.sig}</div></details></div>`;
+  }).join('');
+}
+
+// ---------------------------------------------------------------- forms
+function formPayload(form) {
+  const p = {};
+  for (const el of form.elements) {
+    if (!el.name || el.type === 'checkbox' || el.type === 'file') continue;
+    if (el.value !== '') p[el.name] = el.value;
+  }
+  [...new Set([...form.querySelectorAll('input[type=checkbox]')].map(c => c.name))].forEach(n =>
+    p[n] = [...form.querySelectorAll(`input[name="${n}"]:checked`)].map(c => c.value));
+  return p;
+}
+const bind = {
+  slaughter() { document.getElementById('actS').onchange = e => { actS = e.target.value; route(); }; },
+  process() {
+    document.getElementById('actP').onchange = e => { actP = e.target.value; route(); };
+    document.getElementById('qrbtn').onclick = () => {
+      const s = document.getElementById('qrsel');
+      if (s.value) document.getElementById('qrout').innerHTML = label(s.value, s.selectedOptions[0].text.split(' — ')[1]);
+    };
+  },
+  authority() {
+    main.querySelectorAll('[data-smv]').forEach(b => b.onclick = () => {
+      const m = S.slaughtermen.find(x => x.slaughterman_id === b.dataset.smv);
+      showSlaughterman({ ...m, facility: orgName(m.org_id) });
+    });
+  },
+  ledger() {
+    loadBlocks();
+    document.getElementById('tamper').onclick = async () => {
+      const r = await api('/api/portal/tamper', { block: +document.getElementById('tblock').value });
+      toast('Edited stored block: ' + r.changed, true); route();
+    };
+    document.getElementById('reset').onclick = async () => {
+      if (!confirm('Wipe the ledger and reload the demo network?')) return;
+      await api('/api/portal/reset', {}); toast('Demo network restored'); route();
+    };
+  },
+};
+main.addEventListener('submit', async e => {
+  const form = e.target; e.preventDefault();
+  let type = form.dataset.type, payload = formPayload(form);
+  if (type === 'CERT_STATUS') { type = payload._action; delete payload._action; }
+  const actor = form.dataset.actor || S.authority.org_id;
+  const btn = form.querySelector('button'); btn.disabled = true;
+  try {
+    for (const f of form.querySelectorAll('input[type=file]')) {        // upload documents, sign only their hash
+      const file = f.files[0];
+      if (!file) continue;
+      if (file.size > 3 * 1024 * 1024) throw new Error(`${file.name} is larger than 3 MB`);
+      const b64 = await new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(rd.result.split(',')[1]); rd.onerror = no; rd.readAsDataURL(file); });
+      payload[f.name + '_hash'] = (await api('/api/portal/upload', { type: file.type, data: b64 })).hash;
+    }
+    const r = await api('/api/portal/tx', { actor, type, payload });
+    toast(`Accepted — sealed in block #${r.block}`);
+    const id = payload.batch_id || payload.lot_id;
+    if (id) {
+      const v = await api('/api/verify/' + encodeURIComponent(id.toUpperCase()));
+      const msg = { VERIFIED: ['p-ok', 'Will verify as HALAL'], VERIFIED_WITH_WARNING: ['p-warn', 'Halal, with a note'], NOT_VERIFIED: ['p-fail', 'Will NOT verify as halal'] }[v.verdict];
+      const fails = [];
+      (function walk(n) { n.checks.forEach(c => c.status !== 'ok' && fails.push(c)); n.inputs.forEach(walk); })(v.journey);
+      await load();
+      main.innerHTML = integrityBanner() + ({ slaughter, process }[location.hash.slice(1)] || overview)();
+      (bind[location.hash.slice(1)] || (() => {}))();
+      const pc = main.querySelector(`form[data-type="${type}"] .precheck`);
+      if (pc) pc.innerHTML = `<div class="card" style="background:#fafafa"><b>${esc(id.toUpperCase())} recorded.</b> <span class="pill ${msg[0]}">${msg[1]}</span>
+        <ul class="checks">${fails.map(c => `<li class="${c.status}">${esc(c.label)}<div class="d">${esc(c.detail)}</div></li>`).join('')}</ul>
+        ${payload.lot_id ? label(payload.lot_id.toUpperCase(), payload.product_name) : ''}</div>`;
+    } else route();
+  } catch (err) { toast('Rejected: ' + err.message, true); btn.disabled = false; }
+});
+route();
+</script>
+</body>
+</html>
