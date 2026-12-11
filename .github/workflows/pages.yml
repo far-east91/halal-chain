@@ -1,0 +1,50 @@
+# Builds the static scan site and publishes it to GitHub Pages.
+# One-time: repo Settings → Pages → Source: "GitHub Actions".
+# Runs on every push, daily (so demo dates and "valid today" checks stay current), or by hand.
+name: Publish scan site
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 20 * * *"   # 04:00 Malaysia time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  SITE_URL: https://far-east91.github.io/halal-chain
+  BASE_PATH: /halal-chain/
+  PORTAL_URL: https://867f285fff2e4589a90d410091a20fd8.bxcpreview.site/portal
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (venv, dependencies, checksum-pinned jsQR)
+        run: sh scripts/setup.sh
+      - name: Seed demo ledger and export static site
+        run: .venv/bin/python scripts/export_static.py --out site --base "$BASE_PATH" --site-url "$SITE_URL" --portal "$PORTAL_URL"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

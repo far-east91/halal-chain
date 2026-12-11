@@ -1,0 +1,12 @@
+# Copy to /etc/systemd/system/, put HC_USER / HC_PASS in /etc/halal-chain.env (chmod 600), then:
+#   systemctl daemon-reload && systemctl enable --now halal-chain
+[Unit]
+Description=HalalChain POC
+After=network.target
+[Service]
+EnvironmentFile=/etc/halal-chain.env
+WorkingDirectory=/workspace/halal-chain-poc
+ExecStart=/workspace/halal-chain-poc/.venv/bin/python -u app/server.py --port 8090
+Restart=always
+[Install]
+WantedBy=multi-user.target
