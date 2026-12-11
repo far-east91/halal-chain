@@ -1,0 +1,8 @@
+# runtime data: ledger, org signing keys (private!), uploaded photos/certificates
+data/
+.venv/
+__pycache__/
+*.log
+app/static/jsQR.js
+# built static site (made by the GitHub Action)
+site/
