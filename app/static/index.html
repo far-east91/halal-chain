@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HalalChain — Verify a product</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/logo.svg">
+</head>
+<body>
+<header class="top">
+  <img src="/static/logo.svg" width="30" height="30" alt="">
+  <div><b>HalalChain</b><br><small>Semak Halal · Verify halal origin</small></div>
+  <nav><a href="/" class="on" id="nav-home">Verify</a><a href="/portal" id="nav-portal">Staff portal</a></nav>
+</header>
+<main style="max-width:1100px">
+  <div class="card">
+    <h1>Is this product really halal?</h1>
+    <p class="mut" style="margin-top:0">Scan the QR on the pack, or type the product code. We check the ledger to confirm the meat was slaughtered and processed in facilities that held a valid halal certificate and had passed their latest halal inspection <i>on the day the work was done</i>.</p>
+    <form id="f" class="row">
+      <input id="code" placeholder="Product code, e.g. HC-1001" autocomplete="off" autocapitalize="characters">
+      <button>Verify</button>
+    </form>
+    <button type="button" id="scanbtn" class="sec" style="width:100%;margin-top:8px">📷 Scan QR code with camera</button>
+    <div id="scanner" style="display:none;margin-top:10px;text-align:center">
+      <video id="cam" playsinline muted style="width:100%;max-width:420px;border-radius:10px;background:#000"></video>
+      <div class="small mut" id="scanmsg">Point the camera at the QR code on the pack…</div>
+      <button type="button" class="sec" id="scanstop" style="margin-top:6px">Cancel</button>
+    </div>
+    <div class="chips" id="demo"></div>
+  </div>
+  <div id="out"></div>
+</main>
+<footer>Proof of concept. The halal authority, companies and certificates shown are simulated.</footer>
+<script src="/static/common.js"></script>
+<script src="/static/jsQR.js"></script>
+<script src="/static/diagram.js"></script>
+<script>
+const out = document.getElementById('out');
+const V = {
+  VERIFIED: ['v-ok', '✓', 'HALAL VERIFIED', 'Disahkan halal: every step went through certified, inspected facilities.'],
+  VERIFIED_WITH_WARNING: ['v-warn', '✓', 'HALAL VERIFIED — WITH NOTE', 'Every step was compliant when the product was made, but something has changed since. See the note below.'],
+  NOT_VERIFIED: ['v-fail', '✗', 'NOT VERIFIED', 'Tidak disahkan: at least one step was NOT done under a valid halal certificate and inspection. Do not rely on any halal label on this pack.'],
+  NOT_FOUND: ['v-none', '?', 'CODE NOT FOUND', 'This code is not on the ledger. The label may be counterfeit. Report it to the halal authority.'],
+  TAMPERED: ['v-fail', '⚠', 'LEDGER INTEGRITY FAILURE', 'The ledger failed its cryptographic checks, so no result can be trusted. Try again later.'],
+};
+
+async function verify(code) {
+  code = code.trim().toUpperCase();
+  if (!code) return;
+  document.getElementById('code').value = code;
+  history.replaceState(null, '', BASE + 'v/' + encodeURIComponent(code) + (HC ? '/' : ''));
+  out.innerHTML = '<div class="card mut">Checking the ledger…</div>';
+  let r;
+  try { r = await api('/api/verify/' + encodeURIComponent(code)); }
+  catch (e) { out.innerHTML = `<div class="card">${esc(e.message)}</div>`; return; }
+  const [cls, ic, title, sub] = V[r.verdict];
+  let h = `<div class="verdict ${cls}"><div class="ic">${ic}</div><div><b>${title}</b>${esc(sub)}</div></div>`;
+  if (r.verdict === 'TAMPERED') {
+    h += `<div class="card"><h2>Problems found</h2><ul>${r.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
+  }
+  if (r.journey) {
+    const p = r.product;
+    h += `<div class="card"><h2>${esc(p.name)}</h2><div class="grid small">
+      <div><span class="mut">Product code</span><br><b>${esc(r.code)}</b></div>
+      ${p.expiry ? `<div><span class="mut">Best before</span><br><b>${esc(p.expiry)}</b></div>` : ''}
+      ${p.units ? `<div><span class="mut">Lot size</span><br><b>${p.units.toLocaleString()} packs</b></div>` : ''}
+      <div><span class="mut">Checked</span><br><b>${esc(r.checked_at.replace('T', ' '))}</b></div></div>
+      <details class="small" style="margin-top:10px"><summary>Show this product's QR code</summary>
+        <img class="qr-img" alt="QR code for ${esc(r.code)}" src="${HC ? BASE + 'qr/' + encodeURIComponent(r.code) + '.svg' : '/api/qr?code=' + encodeURIComponent(r.code) + '&base=' + encodeURIComponent(location.origin)}">
+        <div class="mut">Scan with a phone camera to open this page.</div></details></div>`;
+    if (HC) h += `<div class="card small" id="chaincheck">🔒 Checking the ledger in your browser…</div>`;
+    h += `<div class="card"><div class="vtabs" role="tablist">
+        <button type="button" class="on" data-v="dg">📊 Diagram</button><button type="button" data-v="steps">✓ Steps &amp; checks</button><button type="button" data-v="hist">📜 Full history</button></div>
+      <div class="view" id="v-dg"><h2>Journey diagram</h2><div id="dg"></div></div>
+      <div class="view" id="v-steps" hidden><h2>Journey of this product</h2><div class="tl">${journey(r.journey, r.custody)}</div></div>
+      <div class="view" id="v-hist" hidden><h2>Full ledger history</h2><p class="small mut" style="margin-top:0">Every signed record behind this product, oldest first: what happened to it and the certificates and inspections relied on.</p>
+      <div class="tl">${r.history.map(e => `<div class="step ${e.status}"><b>${esc(e.title)}</b> · ${esc(e.date)}
+        <div class="small">${esc(e.detail)}</div><div class="ref">signed by ${esc(e.signed_by)} · block #${e.block} · hash ${e.hash.slice(0, 16)}…</div></div>`).join('')}</div></div></div>`;
+    h += `<p class="small mut">Checked against ${r.chain_height} ledger blocks, all hashes and signatures valid. Each ✓ cites the block that proves it.</p>`;
+  }
+  out.innerHTML = h;
+  if (!r.journey) return;
+  const sms = slaughtermenOf(r.journey);
+  out.querySelectorAll('.vtabs button').forEach(b => b.onclick = () => {
+    out.querySelectorAll('.vtabs button').forEach(x => x.classList.toggle('on', x === b));
+    out.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'v-' + b.dataset.v);
+    if (b.dataset.v === 'dg') renderDiagram(document.getElementById('dg'), r);
+  });
+  out.querySelectorAll('[data-smv]').forEach(b => b.onclick = () => showSlaughterman(sms[b.dataset.smv]));
+  renderDiagram(document.getElementById('dg'), r);
+  if (HC) browserCheck(r).then(html => { const el = document.getElementById('chaincheck'); if (el) el.innerHTML = html; });
+}
+
+function flatten(node, acc = []) {      // sources first, then the steps that used them
+  node.inputs.forEach(n => flatten(n, acc));
+  acc.push(node);
+  return acc;
+}
+const ROLE = { slaughterhouse: 'Slaughterhouse (RPH)', processor: 'Processing plant', retailer: 'Retailer', distributor: 'Distributor' };
+function journey(root, custody) {
+  let h = flatten(root).map(n => `
+    <div class="step ${n.status}">
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div><b>${esc(n.step)}</b> · ${esc(n.date)}<br>
+          ${esc(n.org.name)} <span class="mut small">— ${ROLE[n.org.role] || n.org.role}, ${esc(n.org.state)}</span><br>
+          <span class="mut small">${n.kind === 'batch' ? 'Slaughter batch' : 'Lot'} ${esc(n.id)}</span>
+          ${n.slaughterman ? `<br><button type="button" class="sec sm-btn" data-smv="${esc(n.slaughterman.slaughterman_id)}">
+            ${n.slaughterman.photo_hash ? `<img src="${fileUrl(n.slaughterman.photo_hash)}" alt="">` : '🪪'} Slaughterman ${esc(n.slaughterman.name)} — licence &amp; photo</button>` : ''}</div>
+        ${pill(n.status)}
+      </div>
+      <details ${n.status !== 'ok' ? 'open' : ''}><summary class="small">${n.checks.length} checks</summary>
+      <ul class="checks">${n.checks.map(c => `<li class="${c.status}">${esc(c.label)}<div class="d">${esc(c.detail)}</div>
+        ${c.ref ? `<div class="ref">block #${c.ref.block} · tx ${c.ref.tx.slice(0, 16)}…</div>` : ''}</li>`).join('')}</ul></details>
+    </div>`).join('');
+  h += custody.map(t => `<div class="step ok"><b>Delivered to ${esc(t.to)}</b> · ${esc(t.date)}<br>
+      <span class="mut small">from ${esc(t.from)} — ${ROLE[t.to_role] || t.to_role}</span>
+      <div class="ref">block #${t.block}</div></div>`).join('');
+  return h;
+}
+
+if (HC) {
+  document.getElementById('nav-home').href = BASE;
+  document.getElementById('nav-portal').href = HC.portal;
+  document.getElementById('nav-portal').textContent = 'Staff portal ↗';
+  document.querySelector('footer').innerHTML = `Static site: ledger snapshot of ${esc(HC.snapshot)}. Halal rules were evaluated on that date; block hashes and signatures are re-checked in your browser.<br>Proof of concept. The halal authority, companies and certificates shown are simulated.`;
+}
+document.getElementById('f').onsubmit = e => { e.preventDefault(); verify(document.getElementById('code').value); };
+api('/api/products').then(list => {
+  document.getElementById('demo').innerHTML = '<span class="small mut">Demo products:</span>' +
+    list.map(p => `<span class="chip" data-c="${esc(p.code)}">${esc(p.code)} · ${esc(p.name)}</span>`).join('') +
+    '<span class="chip" data-c="HC-9999">HC-9999 · fake label</span>';
+  document.querySelectorAll('.chip').forEach(c => c.onclick = () => verify(c.dataset.c));
+});
+// ---- camera QR scanner (native BarcodeDetector where available, jsQR otherwise)
+let stream = null, scanning = false;
+const cam = document.getElementById('cam');
+function codeFrom(text) {
+  try { const u = new URL(text); const m = u.pathname.match(/\/v\/([^/]+)/); if (m) return decodeURIComponent(m[1]); } catch (e) {}
+  return text.trim();
+}
+async function startScan() {
+  if (!navigator.mediaDevices?.getUserMedia) { toast('Camera needs HTTPS (or localhost). You can also scan with the phone camera app.', true); return; }
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+  catch (e) { toast('Camera not available: ' + e.message, true); return; }
+  document.getElementById('scanner').style.display = 'block';
+  cam.srcObject = stream; await cam.play(); scanning = true;
+  const det = 'BarcodeDetector' in window ? new BarcodeDetector({ formats: ['qr_code'] }) : null;
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+  const tick = async () => {
+    if (!scanning) return;
+    let text = null;
+    if (cam.readyState >= 2) {
+      if (det) { const r = await det.detect(cam).catch(() => []); if (r.length) text = r[0].rawValue; }
+      else {
+        cv.width = cam.videoWidth; cv.height = cam.videoHeight; cx.drawImage(cam, 0, 0);
+        const q = jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: 'dontInvert' });
+        if (q) text = q.data;
+      }
+    }
+    if (text) { stopScan(); if (navigator.vibrate) navigator.vibrate(80); verify(codeFrom(text)); }
+    else requestAnimationFrame(tick);
+  };
+  tick();
+}
+function stopScan() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; document.getElementById('scanner').style.display = 'none';
+}
+document.getElementById('scanbtn').onclick = startScan;
+document.getElementById('scanstop').onclick = stopScan;
+
+const m = location.pathname.match(/\/v\/([^/]+)\/?$/);
+if (m) verify(decodeURIComponent(m[1]));
+</script>
+</body>
+</html>
