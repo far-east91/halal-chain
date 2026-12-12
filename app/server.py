@@ -2,25 +2,26 @@
 
 Public:  /            consumer verification page   /v/<code>  same, opened from a QR
          /api/verify/<code>, /api/qr?code=&base=, /api/products
-Staff:   /portal      authority / slaughterhouse / processor / ledger explorer
-         /api/portal/*  (HTTP Basic auth when HC_PASS is set)
+Staff:   /login       sign-in page (session cookie; HTTP Basic also accepted for scripts)
+         /portal      dashboard / authority / slaughterhouse / processor / ledger explorer
+         /api/portal/*  (login required when HC_PASS is set)
 """
 import argparse
 import base64
-import hmac
 import io
 import json
 import mimetypes
 import os
 import re
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import segno
 
 import contracts as C
+from auth import COOKIE, SESSION_HOURS, Auth
 import seed as S
 from files import FileStore
 from ledger import Keystore, Ledger, make_tx
@@ -34,6 +35,7 @@ FILES = FileStore(os.path.join(DATA, "files"))
 # Slaughterman photo & certificate on the public scan page (personal data: PDPA). Set 0 for staff-only.
 PUBLIC_PERSON_DOCS = os.environ.get("HC_PUBLIC_PERSON_DOCS", "1") == "1"
 CODE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+AUTH = None  # set in main() once the data directory exists
 
 
 def snapshot():
@@ -68,19 +70,66 @@ class H(BaseHTTPRequestHandler):
         with open(path, "rb") as fh:
             self.send(200, fh.read(), mimetypes.guess_type(path)[0] or "application/octet-stream")
 
-    def authed(self):
-        if not PASS:
-            return True
-        h = self.headers.get("Authorization", "")
+    def ip(self):
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1"):  # behind the local reverse proxy (nginx, maybe Cloudflare)
+            ip = (self.headers.get("CF-Connecting-IP") or self.headers.get("X-Real-IP") or ip).strip()
+        return ip[:64]
+
+    def https(self):
+        return self.headers.get("X-Forwarded-Proto") == "https" or '"https"' in (self.headers.get("CF-Visitor") or "")
+
+    def redirect(self, to, cookie=None):
+        self.send(302, b"", "text/plain", extra={"Location": to, **({"Set-Cookie": cookie} if cookie else {})})
+
+    def cookie(self, value, max_age):
+        return f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax" + ("; Secure" if self.https() else "")
+
+    def current_user(self):
+        if not AUTH.enabled:
+            return "admin"
+        u = AUTH.session_user(self.headers.get("Cookie"))
+        if u:
+            return u
+        h = self.headers.get("Authorization", "")         # scripts / curl
         if h.startswith("Basic "):
             try:
-                u, _, p = base64.b64decode(h[6:]).decode().partition(":")
-                if hmac.compare_digest(u, USER) and hmac.compare_digest(p, PASS):
-                    return True
+                bu, _, bp = base64.b64decode(h[6:]).decode().partition(":")
+                if not AUTH.locked(self.ip(), bu) and AUTH.check_password(bu, bp):
+                    return bu
+                AUTH.failed(self.ip(), bu)
             except Exception:
                 pass
-        self.send(401, {"error": "login required"}, extra={"WWW-Authenticate": 'Basic realm="HalalChain portal"'})
+        return None
+
+    def authed(self, page=False):
+        self.user = self.current_user()
+        if self.user:
+            return True
+        if page:
+            self.redirect("/login?next=" + self.path)
+        else:
+            self.send(401, {"error": "login required"})
         return False
+
+    def login(self):
+        try:
+            data = self.body(10_000)
+        except ValueError:
+            return self.send(400, {"error": "bad request"})
+        user, pw, ip = str(data.get("username", ""))[:64].strip(), str(data.get("password", ""))[:256], self.ip()
+        if not AUTH.enabled:
+            return self.send(200, {"ok": True})
+        if AUTH.locked(ip, user):
+            AUTH.log("login.blocked", user, ip)
+            return self.send(429, {"error": "Too many failed attempts. Please wait 15 minutes and try again."})
+        if not AUTH.check_password(user, pw):
+            AUTH.failed(ip, user)
+            AUTH.log("login.failed", user, ip)
+            return self.send(401, {"error": "Wrong username or password."})
+        AUTH.cleared(ip, user)
+        AUTH.log("login.ok", user, ip)
+        self.send(200, {"ok": True}, extra={"Set-Cookie": self.cookie(AUTH.make_session(user), SESSION_HOURS * 3600)})
 
     def body(self, limit=100_000):
         n = int(self.headers.get("Content-Length") or 0)
@@ -128,8 +177,17 @@ class H(BaseHTTPRequestHandler):
             buf = io.BytesIO()
             segno.make(f"{base}/v/{code}", error="m").save(buf, kind="svg", scale=6, border=2)
             return self.send(200, buf.getvalue(), "image/svg+xml")
+        if p in ("/login", "/login/"):
+            if self.current_user() and AUTH.enabled:
+                return self.redirect("/portal")
+            return self.static("login.html")
+        if p == "/logout":
+            u = AUTH.session_user(self.headers.get("Cookie"))
+            if u:
+                AUTH.log("logout", u, self.ip())
+            return self.redirect("/login?bye=1", self.cookie("", 0))
         if p in ("/portal", "/portal/"):
-            if self.authed():
+            if self.authed(page=True):
                 self.static("portal.html")
             return
         if p.startswith("/api/portal/"):
@@ -140,6 +198,11 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urlparse(self.path).path
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):   # no cross-site form posts
+            return self.send(403, {"error": "cross-site request refused"})
+        if p == "/api/login":
+            return self.login()
         if not p.startswith("/api/portal/"):
             return self.send(404, {"error": "not found"})
         if not self.authed():
@@ -197,9 +260,93 @@ class H(BaseHTTPRequestHandler):
                 "config": {"max_audit_age_days": C.MAX_AUDIT_AGE_DAYS, "max_recording_delay_days": C.MAX_RECORDING_DELAY_DAYS,
                            "species": C.SPECIES, "scopes": C.SCOPES, "roles": C.ROLES},
                 "integrity": problems, "height": len(chain)})
+        if what == "me":
+            return self.send(200, {"user": self.user, "login": AUTH.enabled, "session_hours": SESSION_HOURS})
+        if what == "dashboard":
+            return self.send(200, self.dashboard(chain, problems, st))
         if what == "chain":
             return self.send(200, {"blocks": list(reversed(chain)), "integrity": problems})
         self.send(404, {"error": "not found"})
+
+    def dashboard(self, chain, problems, st):
+        today = date.today()
+        soon, near = today + timedelta(days=60), today + timedelta(days=30)
+        name = lambda o: st.orgs.get(o, {}).get("name") or (st.authority["name"] if o == st.authority["org_id"] else o)
+        alerts = []   # level, title, detail, tab
+        def alert(level, title, detail="", tab="authority"):
+            alerts.append({"level": level, "title": title, "detail": detail, "tab": tab})
+        for p_ in problems:
+            alert("fail", "Ledger tampering detected — writes are frozen", p_, "ledger")
+        fac = C.facility_summary(st, today)
+        for f in fac:
+            if f["standing"] == "n/a":
+                continue
+            au = C.check_audit(st, f["org_id"], today)
+            if au["status"] != C.OK:
+                alert("fail", f"{f['name']}: inspection problem", au["detail"])
+            elif f.get("audit_due") and C.d(f["audit_due"]) <= near:
+                alert("warn", f"{f['name']}: halal inspection due by {f['audit_due']}", "Schedule the next inspection before it lapses.")
+            for c in f["certs"]:
+                if c["status"] in ("suspended", "revoked", "expired"):
+                    alert("fail", f"{f['name']}: certificate {c['cert_no']} {c['status']}", f"Scope {', '.join(c['scope'])}, valid to {c['valid_to']}")
+                elif c["status"] == "active" and C.d(c["valid_to"]) <= soon:
+                    alert("warn", f"{f['name']}: certificate {c['cert_no']} expires {c['valid_to']}",
+                          f"{(C.d(c['valid_to']) - today).days} days left — renewal needed.")
+        sms = []
+        for m in st.slaughtermen.values():
+            vt = C.d(m["valid_to"])
+            files = {k: FILES.check(m.get(k + "_hash")) for k in ("photo", "cert_doc")}
+            status = "fail" if vt < today or "altered" in files.values() else "warn" if vt <= soon else "ok"
+            if vt < today:
+                alert("fail", f"Slaughterman {m['name']} ({m['slaughterman_id']}): licence expired {m['valid_to']}", "Cannot be named on new slaughter batches.")
+            elif vt <= soon:
+                alert("warn", f"Slaughterman {m['name']} ({m['slaughterman_id']}): licence expires {m['valid_to']}", f"{(vt - today).days} days left.")
+            for k, v in files.items():
+                if v == "altered":
+                    alert("fail", f"Slaughterman {m['name']}: {'photo' if k == 'photo' else 'certificate'} file was altered", "It no longer matches its ledger fingerprint and is not shown.")
+            sms.append({"id": m["slaughterman_id"], "name": m["name"], "facility": name(m["org_id"]), "valid_to": m["valid_to"],
+                        "status": status, "photo_hash": m.get("photo_hash") if files["photo"] == "ok" else None})
+        lots = []
+        for k, v in st.items.items():
+            if v["kind"] != "lot":
+                continue
+            r = C.verify_item(st, k, today)
+            lots.append({"code": k, "name": v.get("product_name"), "maker": name(v["org_id"]), "holder": name(C.holder(st, k)),
+                         "date": C.item_date(v), "status": r["status"]})
+            if r["status"] == C.FAIL:
+                alert("fail", f"{k} {v.get('product_name') or ''} shows NOT VERIFIED to consumers", "Consider recalling or relabelling this lot.", "process")
+        lots.sort(key=lambda x: x["date"], reverse=True)
+        recent = []
+        for b in reversed(chain[-8:]):
+            tx = b["txs"][0] if b.get("txs") else None
+            if not tx:
+                continue
+            try:
+                title, sub = C._describe(st, tx)
+            except Exception:
+                title, sub = tx["type"], ""
+            recent.append({"block": b["index"], "time": b["timestamp"], "type": tx["type"], "title": title, "sub": sub, "actor": name(tx["actor"])})
+        last, rows = AUTH.recent_log(8)
+        day_ago = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
+        alerts.sort(key=lambda a: a["level"] != "fail")
+        producing = [f for f in fac if f["standing"] != "n/a"]
+        return {
+            "today": str(today), "user": self.user,
+            "kpi": {
+                "facilities_ok": sum(f["standing"] == C.OK for f in producing), "facilities": len(producing),
+                "partners": len(fac) - len(producing),
+                "lots": len(lots), "lots_ok": sum(l["status"] == C.OK for l in lots),
+                "lots_warn": sum(l["status"] == C.WARN for l in lots), "lots_fail": sum(l["status"] == C.FAIL for l in lots),
+                "slaughtermen": len(sms), "slaughtermen_ok": sum(s_["status"] == "ok" for s_ in sms),
+                "batches": sum(v["kind"] == "batch" for v in st.items.values()),
+                "height": len(chain), "integrity_ok": not problems,
+                "last_block": chain[-1]["timestamp"] if chain else None,
+                "alerts_fail": sum(a["level"] == "fail" for a in alerts), "alerts_warn": sum(a["level"] == "warn" for a in alerts),
+            },
+            "alerts": alerts, "lots": lots, "slaughtermen": sms, "recent": recent,
+            "access": {"recent": last, "failed_24h": sum(r_["event"] in ("login.failed", "login.blocked") and r_["t"] >= day_ago for r_ in rows),
+                       "ok_24h": sum(r_["event"] == "login.ok" and r_["t"] >= day_ago for r_ in rows)},
+        }
 
     def submit(self, data):
         actor, typ, payload = data.get("actor"), data.get("type"), data.get("payload") or {}
@@ -276,6 +423,8 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     a = ap.parse_args()
     os.makedirs(DATA, exist_ok=True)
+    global AUTH
+    AUTH = Auth(DATA, USER, PASS)
     if not os.path.exists(LED.file):
         S.seed(DATA)
         print("Seeded demo network")

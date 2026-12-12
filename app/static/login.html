@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HalalChain — Staff sign in</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/logo.svg">
+<style>
+  body{min-height:100vh;display:flex;background:#0b3d2a}
+  .lg-wrap{display:flex;flex:1;min-height:100vh}
+  .lg-brand{flex:1.1;color:#e8f5ee;padding:48px 56px;display:flex;flex-direction:column;justify-content:space-between;
+    background:radial-gradient(1200px 600px at -10% 110%,#13a06633,transparent 60%),radial-gradient(800px 500px at 110% -10%,#ffffff14,transparent 60%),#0b3d2a}
+  .lg-brand .logo{display:flex;align-items:center;gap:12px;font-size:22px;font-weight:700;color:#fff}
+  .lg-brand h1{font-size:34px;line-height:1.2;margin:0 0 14px;color:#fff;max-width:520px}
+  .lg-brand p{color:#b9dcc9;max-width:480px;margin:0 0 26px;font-size:16px}
+  .lg-points{list-style:none;padding:0;margin:0;display:grid;gap:14px;max-width:480px}
+  .lg-points li{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:#d5ecdf}
+  .lg-points b{color:#fff;display:block;font-size:15px}
+  .lg-points .i{flex:none;width:34px;height:34px;border-radius:9px;background:#ffffff17;display:flex;align-items:center;justify-content:center;font-size:17px}
+  .lg-brand small{color:#8fbfa5}
+  .lg-side{flex:1;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:32px 20px}
+  .lg-card{width:100%;max-width:400px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:32px 28px;box-shadow:0 10px 30px #0b3d2a14}
+  .lg-card h2{font-size:22px;margin:0 0 4px}
+  .lg-card .sub{color:var(--mut);margin:0 0 22px;font-size:14px}
+  .lg-card label{margin-bottom:14px;font-weight:600;color:var(--ink);font-size:13px}
+  .lg-card input{margin-top:6px;padding:12px;font-size:16px;border-radius:10px}
+  .lg-card input:focus{outline:none;border-color:var(--g);box-shadow:0 0 0 3px #0f7b4a26}
+  .pw{position:relative}
+  .pw input{padding-right:64px}
+  .pw button{position:absolute;right:6px;bottom:8px;background:none;color:var(--g);padding:6px 8px;font-size:13px;min-height:0}
+  .lg-card button.go{width:100%;padding:13px;font-size:16px;border-radius:10px;margin-top:6px}
+  .msg{border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:16px;display:none}
+  .msg.err{display:block;background:var(--r2);color:#7a1610;border:1px solid #f3b8b2}
+  .msg.ok{display:block;background:var(--g2);color:#0a4d2f;border:1px solid #b5dfc7}
+  .caps{display:none;color:var(--a);font-size:12px;margin:-8px 0 12px}
+  .lg-foot{margin-top:20px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;color:var(--mut);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .lg-mob{display:none}
+  @media(max-width:860px){
+    .lg-wrap{flex-direction:column}
+    .lg-brand{display:none}
+    .lg-side{align-items:flex-start;padding:0 14px 30px;background:linear-gradient(#0b3d2a 0 190px,var(--bg) 190px)}
+    .lg-mob{display:flex;align-items:center;gap:10px;color:#fff;padding:26px 6px 22px;font-size:19px;font-weight:700}
+    .lg-mob small{display:block;font-weight:400;font-size:13px;color:#b9dcc9}
+    .lg-col{width:100%;max-width:420px;margin:0 auto}
+    .lg-card{padding:26px 20px;max-width:none}
+  }
+</style>
+</head>
+<body>
+<div class="lg-wrap">
+  <section class="lg-brand">
+    <div class="logo"><img src="/static/logo.svg" width="40" height="40" alt=""> HalalChain</div>
+    <div>
+      <h1>Halal assurance from slaughter to shelf</h1>
+      <p>Staff portal for the halal authority, slaughterhouses and processors. Every record you make is signed and sealed on a tamper-evident ledger.</p>
+      <ul class="lg-points">
+        <li><span class="i">🕌</span><span><b>Certificates &amp; inspections</b>Issue, suspend and record halal inspections.</span></li>
+        <li><span class="i">🐄</span><span><b>Slaughter batches</b>Licensed slaughterman, date and species on every batch.</span></li>
+        <li><span class="i">🏷️</span><span><b>Product lots &amp; QR labels</b>Each pack can be checked by consumers in seconds.</span></li>
+      </ul>
+    </div>
+    <small>Proof of concept · all organisations and people are fictional · halal authority simulated</small>
+  </section>
+  <section class="lg-side">
+    <div class="lg-col">
+      <div class="lg-mob"><img src="/static/logo.svg" width="36" height="36" alt=""><div>HalalChain<small>Staff portal</small></div></div>
+      <form class="lg-card" id="f" novalidate>
+        <h2>Staff sign in</h2>
+        <p class="sub">Use the account given to you by the system administrator.</p>
+        <div class="msg" id="msg" role="alert"></div>
+        <label>Username<input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <label class="pw">Password<input id="p" name="password" type="password" autocomplete="current-password" required>
+          <button type="button" id="show" aria-label="Show password">Show</button></label>
+        <div class="caps" id="caps">⚠ Caps Lock is on</div>
+        <button class="go" id="go">Sign in</button>
+        <div class="lg-foot"><a href="/">← Check a product (public)</a><span>Session lasts 12 hours</span></div>
+      </form>
+    </div>
+  </section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const next = (q.get('next') || '').startsWith('/portal') ? q.get('next') : '/portal';
+function say(text, ok) { const m = $('msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+if (q.get('bye')) say('You have signed out.', true);
+$('u').focus();
+$('show').onclick = () => { const p = $('p'), s = p.type === 'password'; p.type = s ? 'text' : 'password'; $('show').textContent = s ? 'Hide' : 'Show'; p.focus(); };
+$('p').addEventListener('keyup', e => { $('caps').style.display = e.getModifierState && e.getModifierState('CapsLock') ? 'block' : 'none'; });
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  const username = $('u').value.trim(), password = $('p').value;
+  if (!username || !password) return say('Enter your username and password.');
+  $('go').disabled = true; $('go').textContent = 'Signing in…';
+  try {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Sign in failed');
+    location.replace(next);
+  } catch (err) {
+    say(err.message); $('p').value = ''; $('p').focus();
+    $('go').disabled = false; $('go').textContent = 'Sign in';
+  }
+};
+</script>
+</body>
+</html>

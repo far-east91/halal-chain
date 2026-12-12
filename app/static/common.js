@@ -20,6 +20,10 @@ async function api(url, body) {
   if (HC) return staticApi(url);
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(new URL(url, location.origin), opt);  // origin never carries user:pass@
+  if (r.status === 401 && location.pathname.startsWith('/portal')) {   // session expired -> sign in again
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.hash);
+    throw new Error('Session expired, please sign in again');
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
