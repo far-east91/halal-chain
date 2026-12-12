@@ -8,8 +8,10 @@ Publishes the ledger (public keys and signed records only; never data/keys) so t
 can re-check every hash and signature itself. If data/chain.json is missing, seeds the demo network.
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import date
@@ -105,6 +107,13 @@ def main():
                         f'<script>window.HC_STATIC = {cfg};</script>\n<script src="{base}static/common.js"></script>\n'
                         f'<script src="{base}static/chaincheck.js"></script>', 1)
     assert "window.HC_STATIC" in html, "index.html layout changed; update export_static.py"
+    def _ver(m):  # cache-busting: style.css?v=<content hash>
+        f = os.path.join(a.out, "static", m[2])
+        if not os.path.exists(f):
+            return m[0]
+        with open(f, "rb") as fh:
+            return f'"{m[1]}{m[2]}?v={hashlib.sha256(fh.read()).hexdigest()[:10]}"'
+    html = re.sub(r'"(' + re.escape(base) + r'static/)([\w.-]+)"', _ver, html)
     pages = ["index.html", "404.html"] + [f"v/{c}/index.html" for c in codes]
     for p in pages:
         os.makedirs(os.path.dirname(os.path.join(a.out, p)) or a.out, exist_ok=True)

@@ -9,6 +9,7 @@ Staff:   /login       sign-in page (session cookie; HTTP Basic also accepted for
 """
 import argparse
 import base64
+import hashlib
 import io
 import json
 import mimetypes
@@ -31,6 +32,29 @@ from ledger import Keystore, Ledger, make_tx
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
+_VER = {}
+
+
+def asset_version(name):
+    """Short content hash for /static/<name>, so pages link to style.css?v=<hash>.
+    Cloudflare/browsers may cache static files for hours; a new hash forces a fresh copy."""
+    path = os.path.join(STATIC, name)
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return None
+    hit = _VER.get(name)
+    if not hit or hit[0] != mt:
+        with open(path, "rb") as fh:
+            hit = _VER[name] = (mt, hashlib.sha256(fh.read()).hexdigest()[:10])
+    return hit[1]
+
+
+def versioned(html):
+    def sub(m):
+        v = asset_version(m[1])
+        return f'"/static/{m[1]}?v={v}"' if v else m[0]
+    return re.sub(r'"/static/([\w.-]+)"', sub, html)
 DATA = os.environ.get("HC_DATA", os.path.join(HERE, "..", "data"))
 USER, PASS = os.environ.get("HC_USER", "admin"), os.environ.get("HC_PASS", "")
 LED = Ledger(DATA)
@@ -73,7 +97,10 @@ class H(BaseHTTPRequestHandler):
         if not path.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(path):
             return self.send(404, {"error": "not found"})
         with open(path, "rb") as fh:
-            self.send(200, fh.read(), mimetypes.guess_type(path)[0] or "application/octet-stream")
+            body = fh.read()
+        if path.endswith(".html"):
+            body = versioned(body.decode("utf-8")).encode("utf-8")
+        self.send(200, body, mimetypes.guess_type(path)[0] or "application/octet-stream")
 
     def ip(self):
         ip = self.client_address[0]
