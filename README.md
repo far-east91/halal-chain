@@ -78,7 +78,7 @@ To build the static site by hand: `.venv/bin/python scripts/export_static.py --o
 - **Steps & checks**: each rule with ✓ / ! / ✗ and the block that proves it.
 - **Full history**: every signed record behind the product.
 - **Slaughterman**: passport-size photo, certificate number, premises, validity and the certificate image. Photos and certificates are stored off-chain under `data/files/`, and their SHA-256 is signed on-chain. The page shows *matches ledger record* or *ALTERED*, and an altered file is never served.
-  Demo photos are illustrations marked SAMPLE, not real people. Real photos are personal data under the PDPA. Set `HC_PUBLIC_PERSON_DOCS=0` to show them to logged-in staff only.
+  Photos and certificate scans are personal data under the PDPA, so they are **shown to signed-in staff only**. The public sees the slaughterman's name, licence number, validity and whether the files still match the ledger. Set `HC_PUBLIC_PERSON_DOCS=1` (or `export_static.py --person-docs`) to publish them. Demo photos are illustrations marked SAMPLE, not real people.
 
 ## Who does what
 

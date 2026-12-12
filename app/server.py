@@ -62,7 +62,8 @@ USER, PASS = os.environ.get("HC_USER", "admin"), os.environ.get("HC_PASS", "")
 LED = Ledger(DATA)
 FILES = FileStore(os.path.join(DATA, "files"))
 # Slaughterman photo & certificate on the public scan page (personal data: PDPA). Set 0 for staff-only.
-PUBLIC_PERSON_DOCS = os.environ.get("HC_PUBLIC_PERSON_DOCS", "1") == "1"
+# Slaughterman photos / certificate scans are personal data (PDPA): staff-only unless HC_PUBLIC_PERSON_DOCS=1.
+PUBLIC_PERSON_DOCS = os.environ.get("HC_PUBLIC_PERSON_DOCS", "0") == "1"
 CODE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 AUTH = LABELS = REPORTS = None  # set in main() once the data directory exists
 FACILITY_TX = {"SLAUGHTER_BATCH", "PROCESS_LOT", "TRANSFER", "RECALL_ITEM"}
@@ -87,7 +88,8 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (extra or {}):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
@@ -276,7 +278,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(409, {"error": "file no longer matches its ledger hash"})
             return self.send(200, data, ctype, extra={
                 "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
-                "Content-Disposition": "inline", "Cache-Control": "public, max-age=86400, immutable"})
+                "Content-Disposition": "inline",
+                "Cache-Control": "public, max-age=86400, immutable" if PUBLIC_PERSON_DOCS else "private, no-store",
+                **({} if PUBLIC_PERSON_DOCS else {"Vary": "Cookie"})})
         if p == "/api/products":
             chain, _ = snapshot()
             st = C.build_state(chain)
@@ -381,11 +385,13 @@ class H(BaseHTTPRequestHandler):
     # ---- portal
     def attach_docs(self, r):
         """Mark each slaughterman's photo / certificate as ok / altered / missing vs. its on-chain hash."""
+        staff = PUBLIC_PERSON_DOCS or (AUTH.enabled and AUTH.session_user(self.headers.get("Cookie")))
+
         def walk(n):
             sm = n.get("slaughterman")
             if sm:
                 sm["photo_status"], sm["cert_doc_status"] = FILES.check(sm.get("photo_hash")), FILES.check(sm.get("cert_doc_hash"))
-                if not PUBLIC_PERSON_DOCS:
+                if not staff:
                     sm["photo_hash"] = sm["cert_doc_hash"] = None
                     sm["restricted"] = True
             for i in n["inputs"]:

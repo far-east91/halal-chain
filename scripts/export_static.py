@@ -37,6 +37,8 @@ def main():
     ap.add_argument("--base", default="/halal-chain/")
     ap.add_argument("--site-url", default="https://far-east91.github.io/halal-chain")
     ap.add_argument("--portal", default="")
+    ap.add_argument("--person-docs", action="store_true",
+                    help="publish slaughterman photos / certificate scans (personal data; off by default)")
     a = ap.parse_args()
     base, site_url = "/" + a.base.strip("/") + "/", a.site_url.rstrip("/")
 
@@ -63,7 +65,7 @@ def main():
 
     # documents referenced on-chain (slaughterman photos / certificates), named with an extension so Pages serves the right type
     filemap = {}
-    for sm in st.slaughtermen.values():
+    for sm in st.slaughtermen.values() if a.person_docs else []:
         for h in (sm.get("photo_hash"), sm.get("cert_doc_hash")):
             got = store.get(h) if h else None
             if got and got[2]:
@@ -79,6 +81,9 @@ def main():
         if sm:
             sm["photo_status"] = store.check(sm.get("photo_hash"))
             sm["cert_doc_status"] = store.check(sm.get("cert_doc_hash"))
+            if not a.person_docs:
+                sm["photo_hash"] = sm["cert_doc_hash"] = None
+                sm["restricted"] = True
         for i in n["inputs"]:
             mark_docs(i)
 
