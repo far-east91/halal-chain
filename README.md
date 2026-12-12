@@ -20,7 +20,8 @@ scripts/setup.sh        # venv + dependencies + pinned jsQR (checksum-verified)
 HC_USER=admin HC_PASS='choose-a-password' .venv/bin/python app/server.py --port 8090
 ```
 - `http://HOST:8090/` is the consumer page: scan or type a code. QR codes open `/v/<code>`.
-- `http://HOST:8090/portal` is the staff portal (HTTP Basic login): authority, slaughterhouse, processor and ledger explorer.
+- `http://HOST:8090/portal` is the staff portal: a **dashboard** (facilities cleared, product verdicts, items needing attention, recent ledger activity, slaughtermen licences, sign-in activity), plus the authority, slaughterhouse, processor and ledger screens.
+- `http://HOST:8090/login` is the staff sign-in page. Sessions are a signed cookie lasting 12 hours (HttpOnly, SameSite=Lax, Secure on HTTPS); changing `HC_PASS` signs everyone out. After 8 failed sign-ins in 15 minutes an address is blocked for the rest of that window (30 for a username from any address). Sign-ins are logged to `data/access.log`. Scripts can still use HTTP Basic auth.
 
 On first start it seeds the demo network into `data/` (ledger, demo signing keys, sample photos). `data/` is git-ignored and never reaches the repo.
 To run it as a service, see `deploy/halal-chain.service`.

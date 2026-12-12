@@ -11,9 +11,10 @@
   <img src="/static/logo.svg" width="30" height="30" alt="">
   <div><b>HalalChain</b> <small>Staff portal</small></div>
   <nav id="nav">
-    <a href="#overview">Overview</a><a href="#authority">Halal authority</a><a href="#slaughter">Slaughterhouse</a>
-    <a href="#process">Processing &amp; labels</a><a href="#ledger">Ledger</a><a href="/">Consumer view</a>
+    <a href="#dashboard">Dashboard</a><a href="#authority">Halal authority</a><a href="#slaughter">Slaughterhouse</a>
+    <a href="#process">Processing &amp; labels</a><a href="#ledger">Ledger</a><a href="/" target="_blank">Consumer view ↗</a>
   </nav>
+  <div class="who" id="who"></div>
 </header>
 <main class="wide" id="main"></main>
 <footer>Proof of concept: one validator node, and the node holds every organisation's signing key (simulated wallets).</footer>
@@ -27,18 +28,20 @@ const orgName = id => (S.facilities.find(f => f.org_id === id) || {}).name || (S
 const opts = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const orgsBy = roles => S.facilities.filter(f => roles.includes(f.role)).map(f => [f.org_id, `${f.name} (${f.org_id})`]);
 
+let D = null;
 async function load() { S = await api('/api/portal/state'); }
 async function route() {
-  await load();
-  const tab = (location.hash || '#overview').slice(1);
+  let tab = (location.hash || '#dashboard').slice(1);
+  if (!['dashboard', 'authority', 'slaughter', 'process', 'ledger'].includes(tab)) tab = 'dashboard';
+  [S, D] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null]);
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + tab));
-  main.innerHTML = integrityBanner() + ({ overview, authority, slaughter, process, ledger }[tab] || overview)();
+  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, ledger }[tab])();
   (bind[tab] || (() => {}))();
   labelCells();
 }
 // Copy each column header into its cells so tables can collapse into cards on phones
 function labelCells() {
-  main.querySelectorAll('table').forEach(t => {
+  main.querySelectorAll('table:not(.nostack)').forEach(t => {
     const hs = [...t.querySelectorAll('tr:first-child th')].map(th => th.textContent);
     t.classList.add('stack');
     t.querySelectorAll('tr').forEach(tr => [...tr.children].forEach((td, i) => td.tagName === 'TD' && td.setAttribute('data-label', hs[i] || '')));
@@ -52,8 +55,64 @@ function integrityBanner() {
     ${S.integrity.map(esc).join('<br>')}<br><span class="small">Writes are frozen. Go to Ledger → Reset demo to restore.</span></div></div>`;
 }
 
-// ---------------------------------------------------------------- overview
-function overview() {
+// ---------------------------------------------------------------- dashboard
+const LV = { ok: ['✓', 'Verified', 'ok'], warn: ['!', 'Verified with note', 'warn'], fail: ['✗', 'Not verified', 'fail'] };
+const ago = iso => {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago';
+};
+function dashboard() {
+  const k = D.kpi, hour = new Date().getHours();
+  const greet = hour < 12 ? 'Selamat pagi' : hour < 19 ? 'Selamat petang' : 'Selamat malam';
+  const tile = (cls, ic, label, value, sub, tab) => `<a class="kpi ${cls}" href="#${tab}"><div class="kpi-h"><span class="kpi-ic">${ic}</span>${label}</div>
+    <div class="kpi-v">${value}</div><div class="kpi-s">${sub}</div></a>`;
+  const seg = (n, lv) => n ? `<span class="vseg s-${lv}" style="flex:${n}" title="${LV[lv][1]}: ${n} lot${n > 1 ? 's' : ''}"></span>` : '';
+  return `<div class="dash-head"><div><h1>${greet}, ${esc(D.user)}</h1>
+      <div class="mut small">${new Date(D.today).toLocaleDateString('en-MY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · ${k.facilities + k.partners} organisations on the network</div></div>
+      <button class="sec" type="button" id="refresh">↻ Refresh</button></div>
+  <div class="kpis">
+    ${tile(k.facilities_ok === k.facilities ? 'ok' : 'fail', '🏭', 'Facilities cleared', `${k.facilities_ok}<small>/${k.facilities}</small>`,
+      k.facilities_ok === k.facilities ? 'all may produce halal today' : `${k.facilities - k.facilities_ok} may NOT produce halal today`, 'authority')}
+    ${tile(k.lots_fail ? 'fail' : k.lots_warn ? 'warn' : 'ok', '🏷️', 'Products verified', `${k.lots_ok + k.lots_warn}<small>/${k.lots}</small>`,
+      k.lots_fail ? `${k.lots_fail} lot${k.lots_fail > 1 ? 's' : ''} show NOT VERIFIED` : 'every lot passes', 'process')}
+    ${tile(k.alerts_fail ? 'fail' : k.alerts_warn ? 'warn' : 'ok', '🔔', 'Needs attention', k.alerts_fail + k.alerts_warn,
+      `${k.alerts_fail} urgent · ${k.alerts_warn} upcoming`, 'dashboard" data-jump="alerts')}
+    ${tile(k.integrity_ok ? 'ok' : 'fail', '🔗', 'Ledger', `${k.height}<small> blocks</small>`,
+      k.integrity_ok ? `✓ intact · last record ${ago(k.last_block)}` : '✗ TAMPERING DETECTED', 'ledger')}
+  </div>
+  <div class="dash-2">
+    <div class="card" id="alerts"><div class="card-h"><h2>Needs attention</h2><span class="mut small">${D.alerts.length || 'nothing'} open</span></div>
+      ${D.alerts.length ? `<ul class="alerts">${D.alerts.map(a => `<li class="al-${a.level}"><span class="al-ic">${a.level === 'fail' ? '✗' : '!'}</span>
+        <div><b>${esc(a.title)}</b>${a.detail ? `<div class="mut small">${esc(a.detail)}</div>` : ''}</div>
+        <a href="#${a.tab}" class="small">Open →</a></li>`).join('')}</ul>`
+        : '<div class="empty">✓ All certificates, inspections and licences are in order.</div>'}</div>
+    <div class="card"><div class="card-h"><h2>What consumers see</h2><span class="mut small">${k.lots} product lots</span></div>
+      <div class="vbar" role="img" aria-label="${k.lots_ok} verified, ${k.lots_warn} verified with note, ${k.lots_fail} not verified">${seg(k.lots_ok, 'ok')}${seg(k.lots_warn, 'warn')}${seg(k.lots_fail, 'fail')}</div>
+      <div class="vlegend">${['ok', 'warn', 'fail'].map(lv => `<span><i class="s-${lv}"></i>${LV[lv][1]} <b>${k['lots_' + lv]}</b></span>`).join('')}</div>
+      <table class="lots nostack"><tr><th>Code</th><th>Product</th><th>Made</th><th>Result</th></tr>
+      ${D.lots.map(l => `<tr><td class="mono nowrap"><a href="/v/${encodeURIComponent(l.code)}" target="_blank">${esc(l.code)}</a></td>
+        <td>${esc(l.name)}<div class="small mut">${esc(l.maker)} → ${esc(l.holder)}</div></td><td class="small nowrap">${l.date}</td>
+        <td><span class="pill p-${l.status}">${LV[l.status][0]} ${LV[l.status][1]}</span></td></tr>`).join('')}</table></div>
+  </div>
+  ${facilitiesCard()}
+  <div class="dash-2">
+    <div class="card"><div class="card-h"><h2>Recent ledger activity</h2><a href="#ledger" class="small">All blocks →</a></div>
+      <ul class="act">${D.recent.map(r => `<li><span class="act-n">#${r.block}</span><div><b>${esc(r.title)}</b>
+        <div class="small mut">${esc(r.sub)}</div><div class="small mut">signed by ${esc(r.actor)} · ${ago(r.time)}</div></div></li>`).join('')}</ul></div>
+    <div>
+      <div class="card"><div class="card-h"><h2>Slaughtermen licences</h2><a href="#authority" class="small">Manage →</a></div>
+        <div class="sms">${D.slaughtermen.map(m => `<button type="button" class="smc" data-smv="${esc(m.id)}">
+          ${m.photo_hash ? `<img src="/files/${m.photo_hash}" alt="">` : '<span class="noimg">👤</span>'}
+          <span><b>${esc(m.name)}</b><span class="small mut">${esc(m.facility)}</span>
+          <span class="pill p-${m.status}">${m.status === 'ok' ? '✓ valid to ' : m.status === 'warn' ? '! expires ' : '✗ '}${esc(m.valid_to)}</span></span></button>`).join('')}</div></div>
+      <div class="card"><div class="card-h"><h2>Sign-in activity</h2><span class="small mut">last 24 h: ${D.access.ok_24h} sign-ins${D.access.failed_24h ? ` · <b style="color:var(--r)">${D.access.failed_24h} failed</b>` : ''}</span></div>
+        ${D.access.recent.length ? `<ul class="act small">${D.access.recent.map(a => `<li><span class="pill ${a.event === 'login.ok' ? 'p-ok' : a.event === 'logout' ? 'p-na' : 'p-fail'}">${{ 'login.ok': 'signed in', logout: 'signed out', 'login.failed': 'failed', 'login.blocked': 'blocked' }[a.event] || esc(a.event)}</span>
+          <div>${esc(a.user || '—')} <span class="mut">from ${esc(a.ip)} · ${ago(a.t)}</span></div></li>`).join('')}</ul>` : '<div class="empty">No sign-ins recorded yet.</div>'}</div>
+    </div>
+  </div>`;
+}
+
+function facilitiesCard() {
   const rows = S.facilities.map(f => {
     const c = f.certs.map(c => `<div>${esc(c.cert_no)} <span class="pill ${c.status === 'active' ? 'p-ok' : 'p-fail'}">${c.status}</span>
       <div class="small mut">${c.scope.join(', ')} · to ${c.valid_to}</div></div>`).join('') || '<span class="mut">—</span>';
@@ -65,14 +124,9 @@ function overview() {
       <td>${f.role === 'retailer' || f.role === 'distributor' ? '' : au}</td>
       <td>${f.standing === 'n/a' ? '' : f.standing === 'ok' ? '<span class="pill p-ok">May produce halal</span>' : '<span class="pill p-fail">May NOT produce halal</span>'}</td></tr>`;
   }).join('');
-  const lots = S.items.filter(i => i.kind === 'lot');
   return `<div class="card"><h2>Facilities on the network</h2>
     <p class="small mut" style="margin-top:0">Today ${today()}. A facility may produce halal meat only while its certificate covers the species/activity and its latest halal inspection is a PASS no older than ${S.config.max_audit_age_days} days.</p>
-    <div style="overflow-x:auto"><table><tr><th>Facility</th><th>Role</th><th>Halal certificate</th><th>Latest inspection</th><th>Today</th></tr>${rows}</table></div></div>
-    <div class="card"><h2>Product lots (${lots.length})</h2><div class="scroll"><table><tr><th>Code</th><th>Product</th><th>Made by</th><th>Date</th><th>Now held by</th><th></th></tr>
-    ${lots.map(l => `<tr><td class="mono">${esc(l.id)}</td><td>${esc(l.product_name)}</td><td>${esc(orgName(l.org_id))}</td><td>${l.date}</td><td>${esc(orgName(l.holder))}</td>
-      <td><a href="/v/${encodeURIComponent(l.id)}" target="_blank">verify ↗</a></td></tr>`).join('')}</table></div>
-    <p class="small mut">Ledger height: ${S.height} blocks · ${S.integrity.length ? 'INTEGRITY FAILED' : 'all hashes and signatures valid'}</p></div>`;
+    <div style="overflow-x:auto"><table><tr><th>Facility</th><th>Role</th><th>Halal certificate</th><th>Latest inspection</th><th>Today</th></tr>${rows}</table></div></div>`;
 }
 
 // ---------------------------------------------------------------- authority
@@ -244,6 +298,14 @@ function formPayload(form) {
   return p;
 }
 const bind = {
+  dashboard() {
+    document.getElementById('refresh').onclick = () => route().then(() => toast('Dashboard updated'));
+    main.querySelectorAll('[data-jump]').forEach(a => a.onclick = e => { e.preventDefault(); document.getElementById(a.dataset.jump).scrollIntoView({ behavior: 'smooth' }); });
+    main.querySelectorAll('[data-smv]').forEach(b => b.onclick = () => {
+      const m = S.slaughtermen.find(x => x.slaughterman_id === b.dataset.smv);
+      showSlaughterman({ ...m, facility: orgName(m.org_id) });
+    });
+  },
   slaughter() { document.getElementById('actS').onchange = e => { actS = e.target.value; route(); }; },
   process() {
     document.getElementById('actP').onchange = e => { actP = e.target.value; route(); };
@@ -293,7 +355,7 @@ main.addEventListener('submit', async e => {
       const fails = [];
       (function walk(n) { n.checks.forEach(c => c.status !== 'ok' && fails.push(c)); n.inputs.forEach(walk); })(v.journey);
       await load();
-      main.innerHTML = integrityBanner() + ({ slaughter, process }[location.hash.slice(1)] || overview)();
+      main.innerHTML = integrityBanner() + ({ slaughter, process }[location.hash.slice(1)] || dashboard)();
       (bind[location.hash.slice(1)] || (() => {}))();
       const pc = main.querySelector(`form[data-type="${type}"] .precheck`);
       if (pc) pc.innerHTML = `<div class="card" style="background:#fafafa"><b>${esc(id.toUpperCase())} recorded.</b> <span class="pill ${msg[0]}">${msg[1]}</span>
@@ -302,6 +364,11 @@ main.addEventListener('submit', async e => {
     } else route();
   } catch (err) { toast('Rejected: ' + err.message, true); btn.disabled = false; }
 });
+api('/api/portal/me').then(me => {
+  document.getElementById('who').innerHTML = me.login
+    ? `<span class="who-u" title="Signed in">👤 ${esc(me.user)}</span><a href="/logout" class="who-out">Sign out</a>`
+    : '<span class="who-u" title="HC_PASS not set">⚠ login disabled</span>';
+}).catch(() => {});
 route();
 </script>
 </body>
