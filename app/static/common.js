@@ -1,3 +1,9 @@
+// T('English {x}', {x}) -> Malay when the consumer page is in BM (i18n.js), else English. TX() translates ledger text.
+function T(en, vars) {
+  const s = (window.I18N && window.I18N[en]) || en;
+  return vars ? s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '') : s;
+}
+function TX(s) { return window.I18N_TX && s ? window.I18N_TX(s) : s; }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -31,7 +37,7 @@ async function api(url, body) {
 function pill(s) {
   const t = { ok: 'Compliant', warn: 'Note', fail: 'Non-compliant', 'n/a': 'n/a' }[s] || s;
   const c = { ok: 'p-ok', warn: 'p-warn', fail: 'p-fail' }[s] || 'p-na';
-  return `<span class="pill ${c}">${esc(t)}</span>`;
+  return `<span class="pill ${c}">${esc(T(t))}</span>`;
 }
 function toast(msg, err) {
   const d = document.createElement('div');

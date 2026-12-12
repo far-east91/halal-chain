@@ -178,7 +178,7 @@ pre{overflow-x:auto}
 .empty{padding:18px;text-align:center;color:var(--g);background:var(--g2);border-radius:10px;font-size:14px}
 .vbar{display:flex;gap:2px;height:14px;margin:6px 0 8px}
 .vseg{border-radius:4px;min-width:6px}
-.s-ok{background:var(--g)}.s-warn{background:#d98a00}.s-fail{background:var(--r)}
+:is(.vseg,.vlegend i).s-ok{background:var(--g)}:is(.vseg,.vlegend i).s-warn{background:#d98a00}:is(.vseg,.vlegend i).s-fail{background:var(--r)}
 .vlegend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;margin-bottom:8px}
 .vlegend span{display:inline-flex;align-items:center;gap:6px}
 .vlegend i{width:10px;height:10px;border-radius:3px;display:inline-block}
@@ -209,3 +209,23 @@ table.lots td{vertical-align:middle}
   table.lots td{padding:8px 4px}
   table.lots .pill{white-space:normal}
 }
+/* ---- roles, recalls, label scans */
+.who-u small{display:block;font-size:11px;color:#9fcab4;line-height:1.2}
+button.who-out{background:none;font:inherit;font-size:13px;font-weight:400;min-height:0}
+:is(.vseg,.vlegend i).s-recalled{background:#5b1a14}
+.p-recalled{background:#5b1a14;color:#fff}
+.spark{display:flex;align-items:flex-end;gap:2px;height:38px;flex:1;min-width:80px;max-width:220px;margin-left:auto}
+.spark span{flex:1;background:var(--g);border-radius:2px 2px 0 0;min-height:2px}
+.recall-banner{background:#5b1a14;color:#fff;border-radius:12px;padding:16px 18px;margin-bottom:14px;display:flex;gap:14px;align-items:flex-start}
+.recall-banner .ic{font-size:34px;line-height:1}
+.recall-banner b{font-size:20px;display:block}
+.label-box{border-radius:12px;padding:12px 14px;margin-bottom:14px;display:flex;gap:12px;align-items:flex-start;font-size:14px;border:2px solid}
+.label-box .ic{font-size:24px;line-height:1}
+.label-box.ok{background:var(--g2);border-color:#9fd3b6;color:#0a4d2f}
+.label-box.bad{background:var(--r2);border-color:var(--r);color:#7a1610}
+.lang{display:inline-flex;border:1px solid #ffffff40;border-radius:6px;overflow:hidden;margin-left:6px}
+.lang button{background:none;color:#cfe9dc;padding:5px 9px;font-size:12px;font-weight:600;min-height:0;border-radius:0}
+.lang button.on{background:#ffffffde;color:#0b3d2a}
+@media(max-width:700px){.lang button{padding:6px 10px}}
+#out{scroll-margin-top:12px}
+@media(max-width:700px){#out{scroll-margin-top:118px}}

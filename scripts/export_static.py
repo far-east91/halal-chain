@@ -91,7 +91,7 @@ def main():
     dump("data/chain.json", chain)
 
     # pages and assets
-    for f in ("common.js", "diagram.js", "chaincheck.js", "style.css", "logo.svg", "jsQR.js"):
+    for f in ("common.js", "i18n.js", "diagram.js", "chaincheck.js", "style.css", "logo.svg", "jsQR.js"):
         src = os.path.join(APP, "static", f)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(a.out, "static", f))

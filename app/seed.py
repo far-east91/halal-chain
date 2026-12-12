@@ -56,6 +56,8 @@ def events(T):
         (-2, 8, "RPH-SEL-001", "TRANSFER", {"item_id": "HC-1001", "to": "RTL-KUL-020", "date": D(-2)}),
         (-2, 10, "RPH-SEL-001", "TRANSFER", {"item_id": "AS-2612-002", "to": "PRC-SEL-010", "date": D(-2), "note": "Chilled carcass"}),
         (-1, 9, "PRC-SEL-010", "PROCESS_LOT", {"lot_id": "HC-1005", "product_name": "Sosej Ayam (Chicken Sausage) 1kg", "inputs": ["AS-2612-002"], "process_date": D(-1), "expiry_date": D(180), "units": 1500}),
+        (-1, 10, "PRC-SEL-010", "PROCESS_LOT", {"lot_id": "HC-1006", "product_name": "Bebola Ayam (Chicken Balls) 500g", "inputs": ["AS-2612-002"], "process_date": D(-1), "expiry_date": D(120), "units": 2000}),
+        (-1, 14, A, "RECALL_ITEM", {"item_id": "HC-1006", "date": D(-1), "reason": "Gelatine supplier's halal certificate was withdrawn; halal status of this lot cannot be confirmed"}),
     ]
     return ev
 

@@ -36,6 +36,7 @@ class State:
         self.slaughtermen = {}  # id -> {...}
         self.items = {}         # batch_id / lot_id -> {...}
         self.transfers = {}     # item_id -> [transfer]
+        self.recalls = {}       # item_id -> recall record
         self.where = {}         # tx_id -> block index
 
 
@@ -70,6 +71,8 @@ def build_state(chain):
                 s.items[p["lot_id"]] = {"kind": "lot", "org_id": t["actor"], **p, **ref}
             elif typ == "TRANSFER":
                 s.transfers.setdefault(p["item_id"], []).append({"from": t["actor"], **p, **ref})
+            elif typ == "RECALL_ITEM":
+                s.recalls[p["item_id"]] = {"by": t["actor"], **p, **ref}
     return s
 
 
@@ -96,7 +99,7 @@ def validate_tx(state: State, tx):
                       "RECORD_AUDIT", "REGISTER_SLAUGHTERMAN", "UPDATE_SLAUGHTERMAN"}
     if typ in authority_only and not is_authority:
         raise Rejected("Only the halal authority may submit " + typ)
-    if typ not in authority_only and actor not in state.orgs:
+    if typ not in authority_only and actor not in state.orgs and not (typ == "RECALL_ITEM" and is_authority):
         raise Rejected(f"{actor} is not a registered organisation")
 
     if typ == "REGISTER_ORG":
@@ -186,6 +189,17 @@ def validate_tx(state: State, tx):
         if p["to"] not in state.orgs or p["to"] == actor:
             raise Rejected("Invalid receiver")
         _date_ok(p["date"], "Transfer date")
+    elif typ == "RECALL_ITEM":
+        _req(p, "item_id", "date", "reason")
+        item = state.items.get(p["item_id"])
+        if not item:
+            raise Rejected("Unknown item")
+        if not is_authority and actor != item["org_id"]:
+            raise Rejected("Only the halal authority or the producer can recall this item")
+        if p["item_id"] in state.recalls:
+            raise Rejected(f"{p['item_id']} is already recalled")
+        if _date_ok(p["date"], "Recall date") > recorded:
+            raise Rejected("Recall date is in the future")
     else:
         raise Rejected("Unknown transaction type")
 
@@ -375,6 +389,7 @@ def _describe(state, tx):
         "REVOKE_CERT": lambda: ("Certificate revoked", f"{p['cert_no']} — {p['reason']}"),
         "UPDATE_SLAUGHTERMAN": lambda: ("Slaughterman record updated", f"{p['slaughterman_id']}" + (f", licence valid to {p['valid_to']}" if p.get('valid_to') else "") + (", new photo" if p.get('photo_hash') else "") + (", new certificate" if p.get('cert_doc_hash') else "")),
         "REGISTER_SLAUGHTERMAN": lambda: ("Slaughterman licensed", f"{p['name']} ({p['slaughterman_id']}) at {name(p['org_id'])}, valid to {p['valid_to']}"),
+        "RECALL_ITEM": lambda: ("Recalled", f"{p['item_id']} — {p['reason']}"),
     }.get(t, lambda: (t, ""))()
 
 
@@ -405,6 +420,8 @@ def history(chain, state, root):
     walk(root)
     for i in items:
         blocks.update(t["block"] for t in state.transfers.get(i, []))
+        if i in state.recalls:
+            blocks.add(state.recalls[i]["block"])
     auth = (state.authority or {})
     out, last = [], {}
     for b in sorted(blocks):
@@ -416,7 +433,13 @@ def history(chain, state, root):
               "signed_by": state.orgs.get(tx["actor"], {}).get("name") or auth.get("name"),
               "block": b, "tx": tx["tx_id"], "hash": chain[b]["hash"], "sealed": chain[b]["timestamp"],
               "from": [], "supports": sorted(supports.get(b, []))}
-        if typ in ("SLAUGHTER_BATCH", "PROCESS_LOT", "TRANSFER"):
+        if p.get("entered_by"):
+            ev["entered_by"] = p["entered_by"]
+        if typ == "RECALL_ITEM" and tx["actor"] in state.orgs:
+            lane = tx["actor"]
+            ev.update(lane={"id": lane, "name": state.orgs[lane]["name"], "role": state.orgs[lane]["role"]}, status=FAIL,
+                      item=p["item_id"], short="Recalled", sub=p["reason"], **{"from": [last[p["item_id"]]] if p["item_id"] in last else []})
+        elif typ in ("SLAUGHTER_BATCH", "PROCESS_LOT", "TRANSFER"):
             lane = p["to"] if typ == "TRANSFER" else tx["actor"]
             ev["lane"] = {"id": lane, "name": state.orgs[lane]["name"], "role": state.orgs[lane]["role"]}
             ev["status"] = node_status.get(b, OK)
@@ -438,11 +461,13 @@ def history(chain, state, root):
             ev["short"] = {"ISSUE_CERT": "Certificate issued", "RECORD_AUDIT": f"Inspection {p.get('result', '')}",
                            "SUSPEND_CERT": "Certificate suspended", "REINSTATE_CERT": "Certificate reinstated",
                            "REVOKE_CERT": "Certificate revoked", "REGISTER_SLAUGHTERMAN": "Slaughterman licensed",
-                           "UPDATE_SLAUGHTERMAN": "Licence updated"}.get(typ, typ)
+                           "UPDATE_SLAUGHTERMAN": "Licence updated", "RECALL_ITEM": "Recalled"}.get(typ, typ)
             about = p.get("org_id") or state.certs.get(p.get("cert_no"), {}).get("org_id") or \
                 state.slaughtermen.get(p.get("slaughterman_id"), {}).get("org_id")
-            ev["sub"] = (p.get("cert_no") or p.get("audit_id") or p.get("name") or p.get("slaughterman_id") or "") + \
+            ev["sub"] = (p.get("cert_no") or p.get("audit_id") or p.get("name") or p.get("slaughterman_id") or p.get("item_id") or "") + \
                 (f" · {state.orgs[about]['name']}" if about in state.orgs else "")
+            if typ == "RECALL_ITEM":
+                ev["status"], ev["sub"] = FAIL, f"{p['item_id']} · {p['reason']}"
         out.append(ev)
     return sorted(out, key=lambda e: (e["date"], e["block"]))
 
@@ -457,11 +482,31 @@ def verify_product(chain, problems, code, today=None):
     root = verify_item(state, code, today)
     verdict = {OK: "VERIFIED", WARN: "VERIFIED_WITH_WARNING", FAIL: "NOT_VERIFIED"}[root["status"]]
     item = state.items[code]
-    return {"verdict": verdict, "code": code, "journey": root,
+    rc = recall_of(state, root)
+    return {"verdict": "RECALLED" if rc else verdict, "halal_verdict": verdict, "recall": rc, "code": code, "journey": root,
             "product": {"name": item.get("product_name") or f"{item.get('species', '')} carcass batch",
                         "expiry": item.get("expiry_date"), "units": item.get("units"), "kind": item["kind"]},
             "custody": custody(state, code), "history": history(chain, state, root), "chain_height": len(chain),
             "checked_at": datetime.now().replace(microsecond=0).isoformat()}
+
+
+def tree_ids(node, acc=None):
+    acc = acc if acc is not None else []
+    acc.append(node["id"])
+    for n in node["inputs"]:
+        tree_ids(n, acc)
+    return acc
+
+
+def recall_of(state, root):
+    """The recall covering this product: of the product itself or of anything it was made from."""
+    for i in tree_ids(root):
+        r = state.recalls.get(i)
+        if r:
+            by = state.orgs.get(r["by"], {}).get("name") or (state.authority or {}).get("name")
+            return {"item_id": i, "reason": r["reason"], "date": r["date"], "by": by, "block": r["block"],
+                    "via_input": i != root["id"]}
+    return None
 
 
 def facility_summary(state, today):

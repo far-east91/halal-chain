@@ -3,8 +3,9 @@
 Public:  /            consumer verification page   /v/<code>  same, opened from a QR
          /api/verify/<code>, /api/qr?code=&base=, /api/products
 Staff:   /login       sign-in page (session cookie; HTTP Basic also accepted for scripts)
-         /portal      dashboard / authority / slaughterhouse / processor / ledger explorer
-         /api/portal/*  (login required when HC_PASS is set)
+         /portal      dashboard / authority / slaughterhouse / processor / ledger / users (by role)
+         /portal/labels  printable sheet of per-pack QR labels
+         /api/portal/*  (login required once any account exists)
 """
 import argparse
 import base64
@@ -15,13 +16,15 @@ import os
 import re
 import sys
 from datetime import date, datetime, timedelta
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import segno
 
 import contracts as C
-from auth import COOKIE, SESSION_HOURS, Auth
+from auth import COOKIE, ROLES, SESSION_HOURS, Auth
+from labels import Labels
 import seed as S
 from files import FileStore
 from ledger import Keystore, Ledger, make_tx
@@ -35,7 +38,9 @@ FILES = FileStore(os.path.join(DATA, "files"))
 # Slaughterman photo & certificate on the public scan page (personal data: PDPA). Set 0 for staff-only.
 PUBLIC_PERSON_DOCS = os.environ.get("HC_PUBLIC_PERSON_DOCS", "1") == "1"
 CODE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-AUTH = None  # set in main() once the data directory exists
+AUTH = LABELS = None  # set in main() once the data directory exists
+FACILITY_TX = {"SLAUGHTER_BATCH", "PROCESS_LOT", "TRANSFER", "RECALL_ITEM"}
+OPEN_USER = {"username": "admin", "name": "Administrator", "role": "admin", "org_id": None, "must_change": False}
 
 
 def snapshot():
@@ -87,7 +92,7 @@ class H(BaseHTTPRequestHandler):
 
     def current_user(self):
         if not AUTH.enabled:
-            return "admin"
+            return OPEN_USER
         u = AUTH.session_user(self.headers.get("Cookie"))
         if u:
             return u
@@ -95,22 +100,41 @@ class H(BaseHTTPRequestHandler):
         if h.startswith("Basic "):
             try:
                 bu, _, bp = base64.b64decode(h[6:]).decode().partition(":")
-                if not AUTH.locked(self.ip(), bu) and AUTH.check_password(bu, bp):
-                    return bu
+                if not AUTH.locked(self.ip(), bu):
+                    u = AUTH.check_password(bu, bp)
+                    if u and not u.get("must_change"):
+                        return u
                 AUTH.failed(self.ip(), bu)
             except Exception:
                 pass
         return None
 
-    def authed(self, page=False):
+    def authed(self, page=False, allow_must_change=False):
         self.user = self.current_user()
-        if self.user:
+        if self.user and (allow_must_change or not self.user.get("must_change")):
             return True
         if page:
-            self.redirect("/login?next=" + self.path)
+            self.redirect("/login?change=1" if self.user else "/login?next=" + self.path)
+        elif self.user:
+            self.send(403, {"error": "Please set a new password first.", "must_change": True})
         else:
             self.send(401, {"error": "login required"})
         return False
+
+    def can(self, perm, actor=None, typ=None, st=None):
+        role = self.user["role"]
+        if role == "admin":
+            return True
+        if perm == "write":
+            if role == "authority":
+                return actor == st.authority["org_id"]
+            return role == "facility" and actor == self.user.get("org_id") and typ in FACILITY_TX
+        if perm == "upload":
+            return role == "authority"
+        return False
+
+    def deny(self, why="Your account does not have permission for this."):
+        return self.send(403, {"error": why})
 
     def login(self):
         try:
@@ -123,13 +147,54 @@ class H(BaseHTTPRequestHandler):
         if AUTH.locked(ip, user):
             AUTH.log("login.blocked", user, ip)
             return self.send(429, {"error": "Too many failed attempts. Please wait 15 minutes and try again."})
-        if not AUTH.check_password(user, pw):
+        u = AUTH.check_password(user, pw)
+        if not u:
             AUTH.failed(ip, user)
             AUTH.log("login.failed", user, ip)
             return self.send(401, {"error": "Wrong username or password."})
         AUTH.cleared(ip, user)
-        AUTH.log("login.ok", user, ip)
-        self.send(200, {"ok": True}, extra={"Set-Cookie": self.cookie(AUTH.make_session(user), SESSION_HOURS * 3600)})
+        AUTH.touch_login(u["username"])
+        AUTH.log("login.ok", u["username"], ip)
+        self.send(200, {"ok": True, "must_change": u.get("must_change", False)},
+                  extra={"Set-Cookie": self.cookie(AUTH.make_session(u["username"]), SESSION_HOURS * 3600)})
+
+    def change_password(self, data):
+        try:
+            AUTH.set_password(self.user["username"], str(data.get("old", "")), str(data.get("new", "")))
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        AUTH.log("password.change", self.user["username"], self.ip())
+        self.send(200, {"ok": True}, extra={"Set-Cookie": self.cookie(AUTH.make_session(self.user["username"]), SESSION_HOURS * 3600)})
+
+    def users_post(self, data):
+        if not self.can("admin"):
+            return self.deny()
+        action, name = data.get("action"), str(data.get("username", "")).strip().lower()
+        st = C.build_state(LED.load())
+        org = data.get("org_id") or None
+        if data.get("role") == "facility" and org not in st.orgs:
+            return self.send(400, {"error": "Choose the organisation this person works for"})
+        try:
+            if action == "create":
+                temp = AUTH.create(name, str(data.get("name", "")), str(data.get("role", "")), org)
+                AUTH.log("user.create", self.user["username"], self.ip(), f"{name} as {data.get('role')}{' @' + org if org else ''}")
+                return self.send(200, {"ok": True, "temp_password": temp})
+            if name == self.user["username"] and (data.get("active") is False or action == "reset"):
+                return self.send(400, {"error": "You can't disable or reset your own account here. Use Change password."})
+            if action == "update":
+                ch = {k: data[k] for k in ("name", "role", "active") if k in data}
+                if "role" in data:
+                    ch["org_id"] = org
+                AUTH.update(name, **ch)
+                AUTH.log("user.update", self.user["username"], self.ip(), f"{name}: " + ", ".join(f"{k}={v}" for k, v in ch.items()))
+                return self.send(200, {"ok": True})
+            if action == "reset":
+                temp = AUTH.update(name, reset_password=True)
+                AUTH.log("user.reset", self.user["username"], self.ip(), name)
+                return self.send(200, {"ok": True, "temp_password": temp})
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        self.send(400, {"error": "unknown action"})
 
     def body(self, limit=100_000):
         n = int(self.headers.get("Content-Length") or 0)
@@ -152,7 +217,16 @@ class H(BaseHTTPRequestHandler):
             chain, problems = snapshot()
             r = C.verify_product(chain, problems, code)
             self.attach_docs(r)
+            if r.get("journey"):
+                self.label_check(r, code, q)
             return self.send(200, r)
+        if p == "/api/demo-labels":
+            st = C.build_state(LED.load())
+            if "HC-1001" not in st.items:
+                return self.send(200, [])
+            return self.send(200, [{"text": "HC-1001 pack #3 · genuine label", "href": LABELS.url("", "HC-1001", 3)},
+                                   {"text": "HC-1001 pack #7 · copied label (demo)", "href": LABELS.url("", "HC-1001", 7)},
+                                   {"text": "HC-1001 pack #9 · forged security code", "href": "/v/HC-1001?s=9&k=aaaaaaaaaa"}])
         if p.startswith("/files/"):
             if not PUBLIC_PERSON_DOCS and not self.authed():
                 return
@@ -190,8 +264,12 @@ class H(BaseHTTPRequestHandler):
             if self.authed(page=True):
                 self.static("portal.html")
             return
+        if p == "/portal/labels":
+            if self.authed(page=True):
+                self.label_sheet(q)
+            return
         if p.startswith("/api/portal/"):
-            if not self.authed():
+            if not self.authed(allow_must_change=p == "/api/portal/me"):
                 return
             return self.portal_get(p[len("/api/portal/"):])
         self.send(404, {"error": "not found"})
@@ -205,14 +283,20 @@ class H(BaseHTTPRequestHandler):
             return self.login()
         if not p.startswith("/api/portal/"):
             return self.send(404, {"error": "not found"})
-        if not self.authed():
-            return
         action = p[len("/api/portal/"):]
+        if not self.authed(allow_must_change=action == "password"):
+            return
         try:
             data = self.body(5_000_000 if action == "upload" else 100_000)
         except ValueError as e:
             return self.send(400, {"error": str(e)})
+        if action == "password":
+            return self.change_password(data)
+        if action == "users":
+            return self.users_post(data)
         if action == "upload":
+            if not self.can("upload"):
+                return self.deny()
             try:
                 raw = base64.b64decode(str(data.get("data", "")), validate=True)
                 return self.send(200, {"hash": FILES.put(raw, str(data.get("type", "")))})
@@ -220,11 +304,16 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e) or "bad file"})
         if action == "tx":
             return self.submit(data)
+        if action in ("tamper", "reset") and not self.can("admin"):
+            return self.deny("Only an administrator can run the tamper test or reset the demo.")
         if action == "tamper":
             return self.tamper(data)
         if action == "reset":
             with LED.lock:
                 S.seed(DATA)
+            LABELS.reset()
+            LABELS.seed_demo()
+            AUTH.log("demo.reset", self.user["username"], self.ip())
             return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
 
@@ -259,9 +348,21 @@ class H(BaseHTTPRequestHandler):
                                  for s_ in st.slaughtermen.values()], "items": items,
                 "config": {"max_audit_age_days": C.MAX_AUDIT_AGE_DAYS, "max_recording_delay_days": C.MAX_RECORDING_DELAY_DAYS,
                            "species": C.SPECIES, "scopes": C.SCOPES, "roles": C.ROLES},
+                "recalls": {k: v["reason"] for k, v in st.recalls.items()},
                 "integrity": problems, "height": len(chain)})
         if what == "me":
-            return self.send(200, {"user": self.user, "login": AUTH.enabled, "session_hours": SESSION_HOURS})
+            u = self.user
+            org = st.orgs.get(u.get("org_id") or "", {})
+            return self.send(200, {"user": u["username"], "name": u.get("name"), "role": u["role"], "role_label": ROLES.get(u["role"]),
+                                   "org_id": u.get("org_id"), "org_name": org.get("name"), "org_role": org.get("role"),
+                                   "authority_id": st.authority["org_id"], "must_change": u.get("must_change", False),
+                                   "login": AUTH.enabled, "session_hours": SESSION_HOURS})
+        if what == "users":
+            if not self.can("admin"):
+                return self.deny()
+            log, _ = AUTH.recent_log(60)
+            return self.send(200, {"users": AUTH.list_users(), "roles": ROLES, "log": log,
+                                   "orgs": [{"org_id": o["org_id"], "name": o["name"], "role": o["role"]} for o in st.orgs.values()]})
         if what == "dashboard":
             return self.send(200, self.dashboard(chain, problems, st))
         if what == "chain":
@@ -311,9 +412,11 @@ class H(BaseHTTPRequestHandler):
             if v["kind"] != "lot":
                 continue
             r = C.verify_item(st, k, today)
+            rc = C.recall_of(st, r)
             lots.append({"code": k, "name": v.get("product_name"), "maker": name(v["org_id"]), "holder": name(C.holder(st, k)),
-                         "date": C.item_date(v), "status": r["status"]})
-            if r["status"] == C.FAIL:
+                         "date": C.item_date(v), "status": "recalled" if rc else r["status"], "units": v.get("units"),
+                         "recall": rc and rc["reason"]})
+            if r["status"] == C.FAIL and not rc:
                 alert("fail", f"{k} {v.get('product_name') or ''} shows NOT VERIFIED to consumers", "Consider recalling or relabelling this lot.", "process")
         lots.sort(key=lambda x: x["date"], reverse=True)
         recent = []
@@ -325,28 +428,85 @@ class H(BaseHTTPRequestHandler):
                 title, sub = C._describe(st, tx)
             except Exception:
                 title, sub = tx["type"], ""
-            recent.append({"block": b["index"], "time": b["timestamp"], "type": tx["type"], "title": title, "sub": sub, "actor": name(tx["actor"])})
-        last, rows = AUTH.recent_log(8)
+            recent.append({"block": b["index"], "time": b["timestamp"], "type": tx["type"], "title": title, "sub": sub, "actor": name(tx["actor"]),
+                           "entered_by": tx["payload"].get("entered_by")})
+        lab = LABELS.summary(7)
+        for x in lab["suspicious"]:
+            alert("fail", f"Possible copied label: {x['code']} pack #{x['serial']} checked on {x['devices']} different phones",
+                  f"First {x['first'][:16].replace('T', ' ')}, last {x['last'][:16].replace('T', ' ')}. Inspect shops selling this lot.", "process")
+        last, rows = AUTH.recent_log(8, ("login", "logout"))
         day_ago = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
         alerts.sort(key=lambda a: a["level"] != "fail")
         producing = [f for f in fac if f["standing"] != "n/a"]
         return {
-            "today": str(today), "user": self.user,
+            "today": str(today), "user": self.user.get("name") or self.user["username"],
             "kpi": {
                 "facilities_ok": sum(f["standing"] == C.OK for f in producing), "facilities": len(producing),
                 "partners": len(fac) - len(producing),
                 "lots": len(lots), "lots_ok": sum(l["status"] == C.OK for l in lots),
                 "lots_warn": sum(l["status"] == C.WARN for l in lots), "lots_fail": sum(l["status"] == C.FAIL for l in lots),
+                "lots_recalled": sum(l["status"] == "recalled" for l in lots),
                 "slaughtermen": len(sms), "slaughtermen_ok": sum(s_["status"] == "ok" for s_ in sms),
                 "batches": sum(v["kind"] == "batch" for v in st.items.values()),
                 "height": len(chain), "integrity_ok": not problems,
                 "last_block": chain[-1]["timestamp"] if chain else None,
                 "alerts_fail": sum(a["level"] == "fail" for a in alerts), "alerts_warn": sum(a["level"] == "warn" for a in alerts),
             },
-            "alerts": alerts, "lots": lots, "slaughtermen": sms, "recent": recent,
+            "alerts": alerts, "lots": lots, "slaughtermen": sms, "recent": recent, "labels": lab,
             "access": {"recent": last, "failed_24h": sum(r_["event"] in ("login.failed", "login.blocked") and r_["t"] >= day_ago for r_ in rows),
                        "ok_24h": sum(r_["event"] == "login.ok" and r_["t"] >= day_ago for r_ in rows)},
         }
+
+    def label_check(self, r, code, q):
+        """Log this scan and, for a per-pack label (?s=serial&k=code), say whether it looks genuine or copied."""
+        staff = AUTH.enabled and AUTH.session_user(self.headers.get("Cookie"))   # staff test scans are not counted
+        dev = LABELS.device(self.ip(), self.headers.get("User-Agent", ""))
+        s_, k_ = (q.get("s") or [""])[0], (q.get("k") or [""])[0]
+        if not s_:
+            if not staff:
+                LABELS.record(code, None, dev)
+            return
+        serial = int(s_) if s_.isdigit() else 0
+        if r["product"]["kind"] != "lot" or not LABELS.valid(code, serial, k_):
+            r["label"] = {"status": "invalid", "serial": s_[:12]}
+            return
+        if not staff:
+            LABELS.record(code, serial, dev)
+        r["label"] = LABELS.stats(code, serial)
+        r["label"]["staff"] = bool(staff)
+
+    def label_sheet(self, q):
+        """Printable A4 sheet of per-pack QR labels for one lot."""
+        st = C.build_state(LED.load())
+        code = (q.get("lot") or [""])[0].upper()
+        item = st.items.get(code)
+        if not item or item["kind"] != "lot":
+            return self.send(404, {"error": "unknown lot"})
+        if not (self.user["role"] in ("admin", "authority") or (self.user["role"] == "facility" and self.user.get("org_id") == item["org_id"])):
+            return self.deny("Only the producer of this lot (or the authority) can print its labels.")
+        try:
+            a, b = int((q.get("from") or ["1"])[0]), int((q.get("to") or ["24"])[0])
+        except ValueError:
+            return self.send(400, {"error": "bad range"})
+        top = min(item.get("units") or 100_000, 100_000)
+        if not (1 <= a <= b <= top) or b - a >= 500:
+            return self.send(400, {"error": f"Choose serials between 1 and {top}, at most 500 per sheet"})
+        base = ("https://" if self.https() else "http://") + self.headers.get("Host", "localhost")
+        cells = []
+        for n in range(a, b + 1):
+            url = LABELS.url(base, code, n)
+            svg = segno.make(url, error="m").svg_inline(scale=3, border=1)
+            cells.append(f'<div class="lb">{svg}<div><b>{escape(item["product_name"][:34])}</b><br>{code} · pack #{n:04d}'
+                         f'<br><small>Scan to verify halal origin</small></div></div>')
+        AUTH.log("labels.print", self.user["username"], self.ip(), f"{code} #{a}–{b}")
+        html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Labels {code} #{a}-{b}</title>
+<style>body{{font:11px system-ui,sans-serif;margin:10mm}}.bar{{margin-bottom:8px}}@media print{{.bar{{display:none}}body{{margin:6mm}}}}
+.g{{display:grid;grid-template-columns:repeat(4,1fr);gap:3mm}}.lb{{border:1px dashed #999;border-radius:2mm;padding:2mm;display:flex;gap:2mm;align-items:center;break-inside:avoid}}
+.lb svg{{width:24mm;height:24mm;flex:none}}</style></head><body>
+<div class="bar"><b>{escape(item["product_name"])}</b> — lot {code}, packs #{a}–{b} ({b - a + 1} labels).
+Each label has its own serial and security code. <button onclick="print()">Print</button></div>
+<div class="g">{''.join(cells)}</div></body></html>"""
+        self.send(200, html.encode(), "text/html; charset=utf-8")
 
     def submit(self, data):
         actor, typ, payload = data.get("actor"), data.get("type"), data.get("payload") or {}
@@ -361,6 +521,9 @@ class H(BaseHTTPRequestHandler):
             # Simulated wallets: the node holds each org's key. Unknown actors get no key.
             if actor != st.authority["org_id"] and actor not in st.orgs:
                 return self.send(400, {"error": "Unknown actor"})
+            if not self.can("write", actor, typ, st):
+                return self.deny("Your account cannot sign records for this organisation.")
+            payload["entered_by"] = self.user["username"]
             if typ == "REGISTER_ORG":
                 oid = str(payload.get("org_id", "")).upper()
                 if not CODE_RE.match(oid):
@@ -392,6 +555,8 @@ class H(BaseHTTPRequestHandler):
                     os.remove(LED.keys._file(payload["org_id"]))
                 return self.send(400, {"error": str(e)})
             blk = LED.append(chain, tx)
+        ref = next((payload[k] for k in ("batch_id", "lot_id", "item_id", "audit_id", "cert_no", "slaughterman_id", "org_id") if payload.get(k)), "")
+        AUTH.log("record", self.user["username"], self.ip(), f"{typ} {ref} as {actor} → block #{blk['index']}")
         self.send(200, {"ok": True, "block": blk["index"], "hash": blk["hash"], "tx_id": tx["tx_id"]})
 
     def tamper(self, data):
@@ -414,6 +579,7 @@ class H(BaseHTTPRequestHandler):
             if not changed:
                 p["_tampered"], changed = True, "added a field"
             LED.save(chain)
+        AUTH.log("demo.tamper", self.user["username"], self.ip(), f"block #{idx}: {changed}")
         self.send(200, {"ok": True, "changed": changed})
 
 
@@ -423,13 +589,16 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     a = ap.parse_args()
     os.makedirs(DATA, exist_ok=True)
-    global AUTH
+    global AUTH, LABELS
     AUTH = Auth(DATA, USER, PASS)
+    LABELS = Labels(DATA)
     if not os.path.exists(LED.file):
         S.seed(DATA)
+        LABELS.reset()
+        LABELS.seed_demo()
         print("Seeded demo network")
-    if not PASS:
-        print("WARNING: HC_PASS not set — staff portal is open to anyone who can reach this port")
+    if not AUTH.enabled:
+        print("WARNING: no staff accounts (HC_PASS not set) — staff portal is open to anyone who can reach this port")
     print(f"HalalChain POC on http://{a.host}:{a.port}  (portal: /portal)")
     ThreadingHTTPServer((a.host, a.port), H).serve_forever()
 

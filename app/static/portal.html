@@ -11,8 +11,8 @@
   <img src="/static/logo.svg" width="30" height="30" alt="">
   <div><b>HalalChain</b> <small>Staff portal</small></div>
   <nav id="nav">
-    <a href="#dashboard">Dashboard</a><a href="#authority">Halal authority</a><a href="#slaughter">Slaughterhouse</a>
-    <a href="#process">Processing &amp; labels</a><a href="#ledger">Ledger</a><a href="/" target="_blank">Consumer view ↗</a>
+    <a href="#dashboard">Dashboard</a><a href="#authority">Authority</a><a href="#slaughter">Slaughterhouse</a>
+    <a href="#process">Processing</a><a href="#ledger">Ledger</a><a href="#users">Users</a><a href="/" target="_blank" title="Consumer view">Consumer ↗</a>
   </nav>
   <div class="who" id="who"></div>
 </header>
@@ -28,14 +28,30 @@ const orgName = id => (S.facilities.find(f => f.org_id === id) || {}).name || (S
 const opts = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const orgsBy = roles => S.facilities.filter(f => roles.includes(f.role)).map(f => [f.org_id, `${f.name} (${f.org_id})`]);
 
-let D = null;
+let D = null, ME = null, U = null;
+const isAdmin = () => ME.role === 'admin';
+function tabsFor(me) {     // which screens each role can use (the server enforces the same rules)
+  const t = ['dashboard'];
+  if (me.role === 'admin' || me.role === 'authority') t.push('authority');
+  if (me.role === 'admin' || (me.role === 'facility' && me.org_role === 'slaughterhouse')) t.push('slaughter');
+  if (me.role === 'admin' || (me.role === 'facility' && ['slaughterhouse', 'processor'].includes(me.org_role))) t.push('process');
+  t.push('ledger');
+  if (me.role === 'admin') t.push('users');
+  return t;
+}
 async function load() { S = await api('/api/portal/state'); }
 async function route() {
+  const allowed = tabsFor(ME);
   let tab = (location.hash || '#dashboard').slice(1);
-  if (!['dashboard', 'authority', 'slaughter', 'process', 'ledger'].includes(tab)) tab = 'dashboard';
-  [S, D] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null]);
-  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + tab));
-  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, ledger }[tab])();
+  if (!allowed.includes(tab)) tab = 'dashboard';
+  [S, D, U] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null,
+    tab === 'users' ? api('/api/portal/users') : null]);
+  document.querySelectorAll('#nav a').forEach(a => {
+    const h = a.getAttribute('href');
+    a.classList.toggle('on', h === '#' + tab);
+    if (h.startsWith('#')) a.hidden = !allowed.includes(h.slice(1));
+  });
+  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, ledger, users }[tab])();
   (bind[tab] || (() => {}))();
   labelCells();
 }
@@ -56,7 +72,7 @@ function integrityBanner() {
 }
 
 // ---------------------------------------------------------------- dashboard
-const LV = { ok: ['✓', 'Verified', 'ok'], warn: ['!', 'Verified with note', 'warn'], fail: ['✗', 'Not verified', 'fail'] };
+const LV = { ok: ['✓', 'Verified', 'ok'], warn: ['!', 'Verified with note', 'warn'], fail: ['✗', 'Not verified', 'fail'], recalled: ['⛔', 'Recalled', 'recalled'] };
 const ago = iso => {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago';
@@ -74,7 +90,7 @@ function dashboard() {
     ${tile(k.facilities_ok === k.facilities ? 'ok' : 'fail', '🏭', 'Facilities cleared', `${k.facilities_ok}<small>/${k.facilities}</small>`,
       k.facilities_ok === k.facilities ? 'all may produce halal today' : `${k.facilities - k.facilities_ok} may NOT produce halal today`, 'authority')}
     ${tile(k.lots_fail ? 'fail' : k.lots_warn ? 'warn' : 'ok', '🏷️', 'Products verified', `${k.lots_ok + k.lots_warn}<small>/${k.lots}</small>`,
-      k.lots_fail ? `${k.lots_fail} lot${k.lots_fail > 1 ? 's' : ''} show NOT VERIFIED` : 'every lot passes', 'process')}
+      k.lots_fail ? `${k.lots_fail} lot${k.lots_fail > 1 ? 's' : ''} show NOT VERIFIED` : k.lots_recalled ? `${k.lots_recalled} recalled` : 'every lot passes', 'process')}
     ${tile(k.alerts_fail ? 'fail' : k.alerts_warn ? 'warn' : 'ok', '🔔', 'Needs attention', k.alerts_fail + k.alerts_warn,
       `${k.alerts_fail} urgent · ${k.alerts_warn} upcoming`, 'dashboard" data-jump="alerts')}
     ${tile(k.integrity_ok ? 'ok' : 'fail', '🔗', 'Ledger', `${k.height}<small> blocks</small>`,
@@ -87,19 +103,20 @@ function dashboard() {
         <a href="#${a.tab}" class="small">Open →</a></li>`).join('')}</ul>`
         : '<div class="empty">✓ All certificates, inspections and licences are in order.</div>'}</div>
     <div class="card"><div class="card-h"><h2>What consumers see</h2><span class="mut small">${k.lots} product lots</span></div>
-      <div class="vbar" role="img" aria-label="${k.lots_ok} verified, ${k.lots_warn} verified with note, ${k.lots_fail} not verified">${seg(k.lots_ok, 'ok')}${seg(k.lots_warn, 'warn')}${seg(k.lots_fail, 'fail')}</div>
-      <div class="vlegend">${['ok', 'warn', 'fail'].map(lv => `<span><i class="s-${lv}"></i>${LV[lv][1]} <b>${k['lots_' + lv]}</b></span>`).join('')}</div>
+      <div class="vbar" role="img" aria-label="${k.lots_ok} verified, ${k.lots_warn} verified with note, ${k.lots_fail} not verified, ${k.lots_recalled} recalled">${seg(k.lots_ok, 'ok')}${seg(k.lots_warn, 'warn')}${seg(k.lots_fail, 'fail')}${seg(k.lots_recalled, 'recalled')}</div>
+      <div class="vlegend">${['ok', 'warn', 'fail', 'recalled'].map(lv => `<span><i class="s-${lv}"></i>${LV[lv][1]} <b>${k['lots_' + lv]}</b></span>`).join('')}</div>
       <table class="lots nostack"><tr><th>Code</th><th>Product</th><th>Made</th><th>Result</th></tr>
       ${D.lots.map(l => `<tr><td class="mono nowrap"><a href="/v/${encodeURIComponent(l.code)}" target="_blank">${esc(l.code)}</a></td>
-        <td>${esc(l.name)}<div class="small mut">${esc(l.maker)} → ${esc(l.holder)}</div></td><td class="small nowrap">${l.date}</td>
+        <td>${esc(l.name)}<div class="small mut">${esc(l.maker)} → ${esc(l.holder)}</div>${l.recall ? `<div class="small" style="color:var(--r)">⛔ ${esc(l.recall)}</div>` : ''}</td><td class="small nowrap">${l.date}</td>
         <td><span class="pill p-${l.status}">${LV[l.status][0]} ${LV[l.status][1]}</span></td></tr>`).join('')}</table></div>
   </div>
   ${facilitiesCard()}
   <div class="dash-2">
     <div class="card"><div class="card-h"><h2>Recent ledger activity</h2><a href="#ledger" class="small">All blocks →</a></div>
       <ul class="act">${D.recent.map(r => `<li><span class="act-n">#${r.block}</span><div><b>${esc(r.title)}</b>
-        <div class="small mut">${esc(r.sub)}</div><div class="small mut">signed by ${esc(r.actor)} · ${ago(r.time)}</div></div></li>`).join('')}</ul></div>
+        <div class="small mut">${esc(r.sub)}</div><div class="small mut">signed by ${esc(r.actor)}${r.entered_by ? ` · entered by <b>${esc(r.entered_by)}</b>` : ''} · ${ago(r.time)}</div></div></li>`).join('')}</ul></div>
     <div>
+      ${labelsCard(D.labels)}
       <div class="card"><div class="card-h"><h2>Slaughtermen licences</h2><a href="#authority" class="small">Manage →</a></div>
         <div class="sms">${D.slaughtermen.map(m => `<button type="button" class="smc" data-smv="${esc(m.id)}">
           ${m.photo_hash ? `<img src="/files/${m.photo_hash}" alt="">` : '<span class="noimg">👤</span>'}
@@ -110,6 +127,19 @@ function dashboard() {
           <div>${esc(a.user || '—')} <span class="mut">from ${esc(a.ip)} · ${ago(a.t)}</span></div></li>`).join('')}</ul>` : '<div class="empty">No sign-ins recorded yet.</div>'}</div>
     </div>
   </div>`;
+}
+
+function labelsCard(L) {
+  const max = Math.max(1, ...L.per_day.map(d => d.scans));
+  return `<div class="card"><div class="card-h"><h2>QR label scans</h2><span class="small mut">last ${L.days} days</span></div>
+    <div class="row" style="gap:18px;margin-bottom:8px"><div><div class="kpi-v" style="font-size:24px;margin:0">${L.scans}</div><div class="small mut">scans</div></div>
+      <div><div class="kpi-v" style="font-size:24px;margin:0">${L.devices}</div><div class="small mut">different phones</div></div>
+      <div class="spark" role="img" aria-label="Scans per day">${L.per_day.map(d => `<span style="height:${Math.round(d.scans / max * 100)}%" title="${d.date}: ${d.scans} scans"></span>`).join('')}</div></div>
+    ${L.suspicious.length ? `<div class="small" style="color:var(--r);font-weight:600;margin-bottom:4px">✗ ${L.suspicious.length} label${L.suspicious.length > 1 ? 's' : ''} may be copied (seen on ${L.threshold}+ phones)</div>
+      <ul class="act small">${L.suspicious.map(x => `<li><span class="pill p-fail">✗ ${x.devices} phones</span><div><b>${esc(x.code)} pack #${x.serial}</b>
+        <span class="mut">· ${x.scans} scans · last ${ago(x.last)}</span></div></li>`).join('')}</ul>`
+      : '<div class="empty">✓ No copied labels detected.</div>'}
+    <p class="small mut" style="margin:8px 0 0">Each pack label has its own serial and security code. A genuine pack is checked on one or two phones; a label seen on many phones has probably been copied onto fake packs. Staff scans are not counted.</p></div>`;
 }
 
 function facilitiesCard() {
@@ -185,6 +215,7 @@ function authority() {
     <label style="margin-top:8px">Address<input name="address"></label>
     <p class="small mut">A signing key pair is generated for the organisation; its public key is written on-chain.</p>
     <p><button>Sign &amp; register</button></p></form>
+  ${recallForm(S.authority.org_id, S.items)}
   </div>
   <div class="card"><h2>Licensed slaughtermen (${S.slaughtermen.length})</h2><table>
     <tr><th>Photo</th><th>Name</th><th>Premises</th><th>Certificate</th><th>Valid to</th><th>Files</th><th></th></tr>
@@ -198,8 +229,8 @@ function authority() {
 // ---------------------------------------------------------------- slaughterhouse
 let actS = null;
 function slaughter() {
-  const list = orgsBy(['slaughterhouse']);
-  actS = actS || list[0][0];
+  const list = orgsBy(['slaughterhouse']).filter(([id]) => isAdmin() || id === ME.org_id);
+  actS = list.find(x => x[0] === actS) ? actS : list[0][0];
   const sm = S.slaughtermen.filter(s => s.org_id === actS).map(s => [s.slaughterman_id, `${s.name} (${s.slaughterman_id}, to ${s.valid_to})`]);
   const f = S.facilities.find(x => x.org_id === actS);
   const held = S.items.filter(i => i.holder === actS);
@@ -237,8 +268,8 @@ function heldTable(held) {
 // ---------------------------------------------------------------- processing
 let actP = null;
 function process() {
-  const list = orgsBy(['processor', 'slaughterhouse']);
-  actP = actP || list.find(x => x[0].startsWith('PRC'))?.[0] || list[0][0];
+  const list = orgsBy(['processor', 'slaughterhouse']).filter(([id]) => isAdmin() || id === ME.org_id);
+  actP = list.find(x => x[0] === actP) ? actP : (list.find(x => x[0].startsWith('PRC')) || list[0])[0];
   const f = S.facilities.find(x => x.org_id === actP);
   const held = S.items.filter(i => i.holder === actP);
   const inputs = held.map(i => `<label style="display:flex;gap:6px;color:var(--ink)"><input type="checkbox" name="inputs" value="${esc(i.id)}" style="width:auto">
@@ -254,8 +285,10 @@ function process() {
     <label>Best before<input type="date" name="expiry_date"></label>
     <label>Packs in lot<input type="number" name="units" min="1"></label></div>
     <p><button>Sign &amp; create</button></p><div class="precheck"></div></form>
-  ${transferForm(actP, held)}</div>
-  <div class="card"><h2>Print a label</h2><div class="row wrap"><select id="qrsel">${opts(S.items.filter(i => i.kind === 'lot').map(i => [i.id, `${i.id} — ${i.product_name}`]))}</select>
+  ${transferForm(actP, held)}
+  ${recallForm(actP, S.items.filter(i => i.org_id === actP))}
+  ${packLabelsForm(S.items.filter(i => i.kind === 'lot' && (isAdmin() || i.org_id === actP)))}</div>
+  <div class="card"><h2>Lot QR (one code for the whole lot)</h2><div class="row wrap"><select id="qrsel">${opts(S.items.filter(i => i.kind === 'lot').map(i => [i.id, `${i.id} — ${i.product_name}`]))}</select>
     <button class="sec" id="qrbtn" type="button">Show QR</button></div><div id="qrout" style="margin-top:12px"></div></div>`;
 }
 function label(code, name) {
@@ -264,8 +297,81 @@ function label(code, name) {
     <div class="small"><a href="/v/${encodeURIComponent(code)}" target="_blank">${esc(location.origin)}/v/${esc(code)}</a></div></div>`;
 }
 
+function recallForm(actor, items) {
+  const open = items.filter(i => !S.recalls?.[i.id]);
+  return `<form class="card" data-type="RECALL_ITEM" data-actor="${esc(actor)}"><h2>⛔ Recall a product or batch</h2>
+    <p class="small mut" style="margin-top:0">Everyone who scans it, or anything made from it, will see <b>RECALLED — do not consume</b>. A recall cannot be undone.</p>
+    <div class="grid"><label>Item<select name="item_id">${opts(open.map(i => [i.id, `${i.id} — ${i.product_name || i.species + ' batch'}`]))}</select></label>
+    <label>Effective date<input type="date" name="date" value="${today()}"></label></div>
+    <label style="margin-top:8px">Reason (shown to consumers)<input name="reason" placeholder="e.g. Ingredient supplier's halal certificate withdrawn"></label>
+    <p><button class="danger" ${open.length ? '' : 'disabled'}>Sign &amp; recall</button></p></form>`;
+}
+function packLabelsForm(lots) {
+  return `<form class="card" id="packform" onsubmit="return false"><h2>🏷️ Print pack labels (one per pack)</h2>
+    <p class="small mut" style="margin-top:0">Each label gets its own serial number and security code, so a photocopied label is spotted when it is scanned on many phones.</p>
+    <div class="grid"><label>Lot<select id="pl-lot">${opts(lots.map(i => [i.id, `${i.id} — ${i.product_name}${i.units ? ` (${i.units} packs)` : ''}`]))}</select></label>
+    <label>From pack #<input type="number" id="pl-a" min="1" value="1"></label><label>To pack #<input type="number" id="pl-b" min="1" value="48"></label></div>
+    <p class="small mut">Up to 500 labels per sheet. The sheet opens in a new tab, ready to print.</p>
+    <p><button type="button" class="sec" id="pl-go" ${lots.length ? '' : 'disabled'}>Open label sheet ↗</button></p></form>`;
+}
+
+// ---------------------------------------------------------------- users (admin)
+const ROLE_HELP = { admin: 'everything, including user accounts', authority: 'certificates, inspections, slaughtermen, recalls', facility: "only its own organisation's batches, lots, hand-overs and recalls", viewer: 'read-only (dashboard and ledger)' };
+function users() {
+  const orgOpts = U.orgs.filter(o => o.role !== 'authority').map(o => [o.org_id, `${o.name} (${o.role})`]);
+  const roleOpts = Object.entries(U.roles);
+  return `<div class="dash-2">
+  <form class="card" id="newuser" onsubmit="return false"><h2>Add a staff account</h2><div class="grid">
+    <label>Full name<input id="nu-name" placeholder="e.g. Aminah binti Yusof"></label>
+    <label>Username<input id="nu-user" placeholder="e.g. aminah" autocapitalize="none" spellcheck="false"></label>
+    <label>Role<select id="nu-role">${opts(roleOpts, 'facility')}</select></label>
+    <label>Organisation (facility staff)<select id="nu-org">${opts(orgOpts)}</select></label></div>
+    <p class="small mut">${Object.entries(ROLE_HELP).map(([k, v]) => `<b>${esc(U.roles[k])}</b>: ${v}`).join('<br>')}</p>
+    <p><button type="button" id="nu-go">Create account</button></p><div id="nu-out"></div></form>
+  <div class="card"><h2>Recent activity</h2><ul class="act small" style="max-height:420px;overflow:auto">${U.log.map(a => `<li><span class="pill ${/failed|blocked|tamper/.test(a.event) ? 'p-fail' : a.event === 'record' ? 'p-ok' : 'p-na'}">${esc(a.event)}</span>
+    <div><b>${esc(a.user || '—')}</b> ${esc(a.detail || '')}<div class="mut">${esc(a.t.replace('T', ' '))} · ${esc(a.ip)}</div></div></li>`).join('')}</ul></div></div>
+  <div class="card"><h2>Staff accounts (${U.users.length})</h2><table><tr><th>Name</th><th>Username</th><th>Role</th><th>Organisation</th><th>Last sign-in</th><th>Status</th><th></th></tr>
+  ${U.users.map(u => `<tr><td><b>${esc(u.name)}</b></td><td class="mono">${esc(u.username)}</td>
+    <td><select data-role="${esc(u.username)}" style="width:auto">${opts(roleOpts, u.role)}</select></td>
+    <td>${u.role === 'facility' ? `<select data-org="${esc(u.username)}" style="width:auto">${opts(orgOpts, u.org_id)}</select>` : '<span class="mut">—</span>'}</td>
+    <td class="small">${u.last_login ? esc(u.last_login.replace('T', ' ')) : '<span class="mut">never</span>'}</td>
+    <td>${u.active ? (u.must_change ? '<span class="pill p-warn">! must set password</span>' : '<span class="pill p-ok">✓ active</span>') : '<span class="pill p-na">disabled</span>'}</td>
+    <td class="nowrap">${u.username === ME.user ? '<span class="small mut">you</span>' : `<button type="button" class="sec" data-reset="${esc(u.username)}" style="padding:5px 10px;min-height:0">Reset password</button>
+      <button type="button" class="sec" data-active="${esc(u.username)}" data-v="${u.active ? 0 : 1}" style="padding:5px 10px;min-height:0">${u.active ? 'Disable' : 'Enable'}</button>`}</td></tr>`).join('')}</table></div>`;
+}
+function showTemp(username, temp) {
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.innerHTML = `<div class="modal-box" role="dialog"><button class="sec modal-x" type="button">✕</button><h2>Temporary password</h2>
+    <p>Give this to <b>${esc(username)}</b> privately (in person or by phone). It works once: they must choose their own password when they sign in.</p>
+    <p class="mono" style="font-size:22px;letter-spacing:2px;background:#f3f6f4;padding:12px;border-radius:8px;text-align:center">${esc(temp)}</p>
+    <p class="small mut">It will not be shown again. Sign-in page: ${esc(location.origin)}/login</p></div>`;
+  m.querySelector('.modal-x').onclick = () => m.remove();
+  document.body.appendChild(m);
+}
+function changePassword() {
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.innerHTML = `<form class="modal-box" role="dialog" style="max-width:420px"><button class="sec modal-x" type="button">✕</button><h2>Change password</h2>
+    <label>Current password<input type="password" id="cp-o" autocomplete="current-password"></label>
+    <label style="margin-top:8px">New password<input type="password" id="cp-n" autocomplete="new-password"></label>
+    <label style="margin-top:8px">Type it again<input type="password" id="cp-n2" autocomplete="new-password"></label>
+    <p class="small mut">At least 10 characters, not containing your username.</p><p><button>Save</button></p></form>`;
+  m.querySelector('.modal-x').onclick = () => m.remove();
+  m.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const n = m.querySelector('#cp-n').value;
+    if (n !== m.querySelector('#cp-n2').value) return toast('The two new passwords do not match', true);
+    try { await api('/api/portal/password', { old: m.querySelector('#cp-o').value, new: n }); m.remove(); toast('Password changed'); }
+    catch (err) { toast(err.message, true); }
+  };
+  document.body.appendChild(m);
+  m.querySelector('#cp-o').focus();
+}
+
 // ---------------------------------------------------------------- ledger
 function ledger() {
+  if (!isAdmin()) return `<div class="card small mut">Every record below is signed by the organisation shown and sealed into a hash-linked block. Read-only view.</div><div id="blocks" class="mut">Loading…</div>`;
   return `<div class="card"><h2>Tamper test</h2>
     <p class="small mut" style="margin-top:0">Simulates a rogue database admin editing a stored record directly (for example moving a slaughter date to before a suspension, or turning a FAIL inspection into PASS). The hash chain and signatures expose it immediately.</p>
     <div class="row wrap"><select id="tblock"></select><button class="danger" id="tamper" type="button">Tamper with block</button>
@@ -275,11 +381,11 @@ function ledger() {
 async function loadBlocks() {
   const r = await api('/api/portal/chain');
   const bad = new Set(r.integrity.map(p => +(p.match(/#(\d+)/) || [])[1]));
-  document.getElementById('tblock').innerHTML = opts(r.blocks.filter(b => b.index > 0).map(b => [String(b.index), `#${b.index} ${b.txs[0].type} — ${b.txs[0].payload.batch_id || b.txs[0].payload.lot_id || b.txs[0].payload.audit_id || b.txs[0].payload.cert_no || b.txs[0].payload.org_id || b.txs[0].payload.item_id || ''}`]));
+  if (document.getElementById('tblock')) document.getElementById('tblock').innerHTML = opts(r.blocks.filter(b => b.index > 0).map(b => [String(b.index), `#${b.index} ${b.txs[0].type} — ${b.txs[0].payload.batch_id || b.txs[0].payload.lot_id || b.txs[0].payload.audit_id || b.txs[0].payload.cert_no || b.txs[0].payload.org_id || b.txs[0].payload.item_id || ''}`]));
   document.getElementById('blocks').innerHTML = r.blocks.map(b => {
     const t = b.txs[0];
     return `<div class="block ${bad.has(b.index) ? 'bad' : ''}"><div class="row" style="justify-content:space-between">
-      <div><b>#${b.index}</b> <span class="pill p-na">${t.type}</span> by <b>${esc(orgName(t.actor))}</b></div>
+      <div><b>#${b.index}</b> <span class="pill p-na">${t.type}</span> by <b>${esc(orgName(t.actor))}</b>${t.payload.entered_by ? ` <span class="small mut">· entered by ${esc(t.payload.entered_by)}</span>` : ''}</div>
       <span class="small mut">${b.timestamp.slice(0, 16).replace('T', ' ')} UTC</span></div>
       <details><summary class="small">payload &amp; proofs</summary><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(t.payload, null, 1))}</pre>
       <div class="mono">hash ${b.hash}<br>prev ${b.prev_hash}<br>merkle ${b.merkle_root}<br>tx ${t.tx_id}<br>signature ${t.sig}</div></details></div>`;
@@ -307,8 +413,34 @@ const bind = {
     });
   },
   slaughter() { document.getElementById('actS').onchange = e => { actS = e.target.value; route(); }; },
+  users() {
+    const role = document.getElementById('nu-role'), org = document.getElementById('nu-org');
+    const sync = () => org.disabled = role.value !== 'facility';
+    role.onchange = sync; sync();
+    document.getElementById('nu-go').onclick = async () => {
+      try {
+        const username = document.getElementById('nu-user').value.trim().toLowerCase();
+        const r = await api('/api/portal/users', { action: 'create', username, name: document.getElementById('nu-name').value,
+          role: role.value, org_id: role.value === 'facility' ? org.value : null });
+        await route(); showTemp(username, r.temp_password);
+      } catch (err) { toast(err.message, true); }
+    };
+    const act = async (body, msg) => { try { const r = await api('/api/portal/users', body); await route(); if (r.temp_password) showTemp(body.username, r.temp_password); else toast(msg); } catch (err) { toast(err.message, true); route(); } };
+    main.querySelectorAll('[data-reset]').forEach(b => b.onclick = () => confirm(`Reset the password for ${b.dataset.reset}? They will be signed out.`) && act({ action: 'reset', username: b.dataset.reset }));
+    main.querySelectorAll('[data-active]').forEach(b => b.onclick = () => act({ action: 'update', username: b.dataset.active, active: b.dataset.v === '1' }, 'Saved'));
+    main.querySelectorAll('[data-role]').forEach(s => s.onchange = () => {
+      const u = U.users.find(x => x.username === s.dataset.role);
+      const o = s.value === 'facility' ? (u.org_id || U.orgs.find(x => x.role !== 'authority').org_id) : null;
+      act({ action: 'update', username: u.username, role: s.value, org_id: o }, 'Role changed');
+    });
+    main.querySelectorAll('[data-org]').forEach(s => s.onchange = () => act({ action: 'update', username: s.dataset.org, role: 'facility', org_id: s.value }, 'Organisation changed'));
+  },
   process() {
     document.getElementById('actP').onchange = e => { actP = e.target.value; route(); };
+    document.getElementById('pl-go').onclick = () => {
+      const lot = document.getElementById('pl-lot').value, a = document.getElementById('pl-a').value, b = document.getElementById('pl-b').value;
+      window.open(`/portal/labels?lot=${encodeURIComponent(lot)}&from=${a}&to=${b}`, '_blank');
+    };
     document.getElementById('qrbtn').onclick = () => {
       const s = document.getElementById('qrsel');
       if (s.value) document.getElementById('qrout').innerHTML = label(s.value, s.selectedOptions[0].text.split(' — ')[1]);
@@ -322,10 +454,12 @@ const bind = {
   },
   ledger() {
     loadBlocks();
+    if (!isAdmin()) return;
     document.getElementById('tamper').onclick = async () => {
       const r = await api('/api/portal/tamper', { block: +document.getElementById('tblock').value });
       toast('Edited stored block: ' + r.changed, true); route();
     };
+    if (!document.getElementById('reset')) return;
     document.getElementById('reset').onclick = async () => {
       if (!confirm('Wipe the ledger and reload the demo network?')) return;
       await api('/api/portal/reset', {}); toast('Demo network restored'); route();
@@ -365,11 +499,15 @@ main.addEventListener('submit', async e => {
   } catch (err) { toast('Rejected: ' + err.message, true); btn.disabled = false; }
 });
 api('/api/portal/me').then(me => {
+  ME = me;
+  if (me.must_change) { location.replace('/login?change=1'); return; }
   document.getElementById('who').innerHTML = me.login
-    ? `<span class="who-u" title="Signed in">👤 ${esc(me.user)}</span><a href="/logout" class="who-out">Sign out</a>`
-    : '<span class="who-u" title="HC_PASS not set">⚠ login disabled</span>';
-}).catch(() => {});
-route();
+    ? `<span class="who-u" title="${esc(me.role_label)}${me.org_name ? ' · ' + esc(me.org_name) : ''}">👤 ${esc(me.name || me.user)}<small>${esc(me.org_name || me.role_label)}</small></span>
+       <button type="button" class="who-out" id="chpw">Password</button><a href="/logout" class="who-out">Sign out</a>`
+    : '<span class="who-u" title="No staff accounts yet">⚠ login disabled</span>';
+  const cp = document.getElementById('chpw'); if (cp) cp.onclick = changePassword;
+  route();
+}).catch(err => { main.innerHTML = `<div class="card">${esc(err.message)}</div>`; });
 </script>
 </body>
 </html>

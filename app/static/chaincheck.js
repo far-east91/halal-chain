@@ -75,8 +75,9 @@ async function browserCheck(r) {
     const problems = await checkChain(chainCache);
     const missing = (r.history || []).filter(e => !chainCache[e.block] || chainCache[e.block].hash !== e.hash);
     if (missing.length) problems.push(`${missing.length} record(s) this result relies on are not in the ledger`);
-    if (problems.length) return `<b style="color:var(--r)">✗ Ledger check FAILED in your browser.</b> Don't trust this page.<ul>${problems.slice(0, 8).map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
-    return `🔒 <b>Ledger checked in your browser:</b> ${chainCache.length} blocks, every hash link ${edSupported === false ? '(signature check not supported by this browser)' : 'and Ed25519 signature'} valid, and all ${r.history.length} records behind this product are in it.`;
+    if (problems.length) return `<b style="color:var(--r)">✗ ${T('Ledger check FAILED in your browser.')}</b> ${T("Don't trust this page.")}<ul>${problems.slice(0, 8).map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
+    if (edSupported === false) return `🔒 <b>Ledger checked in your browser:</b> ${chainCache.length} blocks, every hash link (signature check not supported by this browser) valid, and all ${r.history.length} records behind this product are in it.`;
+    return `🔒 <b>${T('Ledger checked in your browser:')}</b> ${T('{n} blocks, every hash link and Ed25519 signature valid, and all {m} records behind this product are in it.', { n: chainCache.length, m: r.history.length })}`;
   } catch (e) {
     return '⚠ Could not run the ledger check: ' + esc(e.message);
   }

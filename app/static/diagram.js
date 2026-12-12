@@ -1,10 +1,10 @@
 /* Journey diagram: swimlanes (one row per party), events left→right in date order.
    Solid arrows = the product moving; dashed lines = the certificate / inspection / licence a step relied on.
    Status is never colour alone: every box carries an icon and a word. */
-const ST = { ok: ['✓', 'Compliant'], warn: ['!', 'Note'], fail: ['✗', 'Non-compliant'] };
+const ST = { ok: ['✓', 'Compliant'], warn: ['!', 'Note'], fail: ['✗', 'Non-compliant'] };   // words pass through T()
 const LANE_ROLE = { authority: 'Halal authority', slaughterhouse: 'Slaughterhouse', processor: 'Processor', distributor: 'Distributor', retailer: 'Retailer' };
 const ICON = { SLAUGHTER_BATCH: '🔪', PROCESS_LOT: '🏭', TRANSFER: '🚚', ISSUE_CERT: '📜', RECORD_AUDIT: '🔍', SUSPEND_CERT: '⛔',
-  REVOKE_CERT: '⛔', REINSTATE_CERT: '📜', REGISTER_SLAUGHTERMAN: '🪪', UPDATE_SLAUGHTERMAN: '🪪' };
+  REVOKE_CERT: '⛔', REINSTATE_CERT: '📜', REGISTER_SLAUGHTERMAN: '🪪', UPDATE_SLAUGHTERMAN: '🪪', RECALL_ITEM: '⛔' };
 
 function slaughtermenOf(root, acc = {}) {
   if (root.slaughterman) acc[root.slaughterman.slaughterman_id] = { ...root.slaughterman, batch_status: root.own_status };
@@ -16,13 +16,13 @@ function evBox(e, sms, style) {
   const [ic, word] = ST[e.status] || ST.ok;
   const sm = e.slaughterman_id && sms[e.slaughterman_id];
   return `<div class="dg-ev s-${e.status}" tabindex="0" data-b="${e.block}" ${style ? `style="${style}"` : ''}
-      title="${esc(e.title + ' — ' + e.detail + ' · block #' + e.block)}">
-    <div class="dg-h"><span class="dg-ic">${ICON[e.type] || '•'}</span><b>${esc(e.short)}</b></div>
-    <div class="dg-sub">${esc(e.sub)}</div>
-    <div class="dg-foot"><span class="dg-st st-${e.status}">${ic} ${word}</span><span class="dg-d">${esc(e.date)}</span></div>
+      title="${esc(TX(e.title) + ' — ' + e.detail + ' · ' + T('block') + ' #' + e.block)}">
+    <div class="dg-h"><span class="dg-ic">${ICON[e.type] || '•'}</span><b>${esc(TX(e.short))}</b></div>
+    <div class="dg-sub">${esc(TX(e.sub))}</div>
+    <div class="dg-foot"><span class="dg-st st-${e.status}">${ic} ${T(word)}</span><span class="dg-d">${esc(e.date)}</span></div>
     ${sm ? `<button type="button" class="dg-sm" data-sm="${esc(sm.slaughterman_id)}">
         ${sm.photo_hash ? `<img src="${fileUrl(sm.photo_hash)}" alt="">` : '<span class="dg-noimg">👤</span>'}
-        <span><span class="mut">Slaughterman</span><br>${esc(sm.name)}</span></button>` : ''}
+        <span><span class="mut">${T('Slaughterman')}</span><br>${esc(sm.name)}</span></button>` : ''}
   </div>`;
 }
 
@@ -43,14 +43,14 @@ function renderDiagram(el, r) {
   steps.forEach(e => { if (!lanes.find(l => l.id === e.lane.id)) lanes.push(e.lane); });
   const li = Object.fromEntries(lanes.map((l, i) => [l.id, i]));
   let h = `<div class="dg-legend small">
-      <span><svg width="34" height="10"><line x1="0" y1="5" x2="26" y2="5" class="ln-flow"/><path d="M26 1 L33 5 L26 9z" fill="#1d5e40"/></svg> product moved</span>
-      <span><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="ln-ev"/></svg> record the step relied on</span>
+      <span><svg width="34" height="10"><line x1="0" y1="5" x2="26" y2="5" class="ln-flow"/><path d="M26 1 L33 5 L26 9z" fill="#1d5e40"/></svg> ${T('product moved')}</span>
+      <span><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="ln-ev"/></svg> ${T('record the step relied on')}</span>
       <span>${pill('ok')} ${pill('warn')} ${pill('fail')}</span></div>
-    <p class="small mut" style="margin:0 0 8px">Tap a box to highlight its links. Tap a slaughterman's photo for the licence and certificate.</p>
+    <p class="small mut" style="margin:0 0 8px">${T("Tap a box to highlight its links. Tap a slaughterman's photo for the licence and certificate.")}</p>
     <div class="dg-wrap"><div class="dg" style="grid-template-columns:var(--lane) repeat(${steps.length}, var(--col));grid-template-rows:auto repeat(${lanes.length}, auto)">
-      <div class="dg-corner">Product steps →</div>`;
-  steps.forEach((e, i) => h += `<div class="dg-date" style="grid-column:${i + 2}">Step ${i + 1} · ${esc(e.date)}</div>`);
-  lanes.forEach((l, i) => h += `<div class="dg-lane" style="grid-row:${i + 2}"><b>${esc(l.name)}</b><span>${LANE_ROLE[l.role] || l.role}</span></div>
+      <div class="dg-corner">${T('Product steps →')}</div>`;
+  steps.forEach((e, i) => h += `<div class="dg-date" style="grid-column:${i + 2}">${T('Step {i}', { i: i + 1 })} · ${esc(e.date)}</div>`);
+  lanes.forEach((l, i) => h += `<div class="dg-lane" style="grid-row:${i + 2}"><b>${esc(l.name)}</b><span>${T(LANE_ROLE[l.role] || l.role)}</span></div>
      <div class="dg-band ${i % 2 ? 'odd' : ''} ${l.role === 'authority' ? 'auth' : ''}" style="grid-row:${i + 2};grid-column:2 / span ${steps.length}"></div>`);
   stacks.forEach((st, i) => st.length && (h += `<div class="dg-stack" style="grid-row:2;grid-column:${i + 2}">
       ${st.sort((a, b) => a.date < b.date ? -1 : 1).map(e => evBox(e, sms)).join('')}</div>`));
@@ -105,33 +105,33 @@ const FILE_ST = { ok: ['p-ok', '✓ matches ledger record'], altered: ['p-fail',
 function showSlaughterman(sm) {
   if (!sm) return;
   const valid = sm.valid_to >= new Date().toISOString().slice(0, 10);
-  const fs = s => s ? `<span class="pill ${FILE_ST[s][0]}">${FILE_ST[s][1]}</span>` : '<span class="pill p-na">not provided</span>';
+  const fs = s => s ? `<span class="pill ${FILE_ST[s][0]}">${T(FILE_ST[s][1])}</span>` : `<span class="pill p-na">${T('not provided')}</span>`;
   const m = document.createElement('div');
   m.className = 'modal';
   m.innerHTML = `<div class="modal-box" role="dialog" aria-label="Slaughterman licence">
     <button class="sec modal-x" type="button" aria-label="Close">✕</button>
-    <h2>Halal slaughterman</h2>
-    ${sm.restricted ? '<p class="mut small">Photo and certificate are visible to authorised staff only.</p>' : ''}
+    <h2>${T('Halal slaughterman')}</h2>
+    ${sm.restricted ? `<p class="mut small">${T('Photo and certificate are visible to authorised staff only.')}</p>` : ''}
     <div class="sm-top">
-      <div class="passport">${sm.photo_hash ? `<img src="${fileUrl(sm.photo_hash)}" alt="Passport photo of ${esc(sm.name)}">` : '<span>👤<br><small>No photo</small></span>'}</div>
+      <div class="passport">${sm.photo_hash ? `<img src="${fileUrl(sm.photo_hash)}" alt="${esc(T('Photo'))}: ${esc(sm.name)}">` : `<span>👤<br><small>${T('No photo')}</small></span>`}</div>
       <div class="sm-facts">
-        <div class="mut small">Name</div><b style="font-size:18px">${esc(sm.name)}</b>
+        <div class="mut small">${T('Name')}</div><b style="font-size:18px">${esc(sm.name)}</b>
         <div class="grid small" style="margin-top:8px">
-          <div><span class="mut">Slaughterman ID</span><br><b>${esc(sm.slaughterman_id)}</b></div>
-          <div><span class="mut">Certificate no.</span><br><b>${esc(sm.licence_no || '—')}</b></div>
-          <div><span class="mut">Premises</span><br><b>${esc(sm.facility)}</b></div>
-          <div><span class="mut">Valid until</span><br><b>${esc(sm.valid_to)}</b> ${valid ? '<span class="pill p-ok">✓ valid today</span>' : '<span class="pill p-fail">✗ expired</span>'}</div>
-          <div><span class="mut">Issued by</span><br><b>${esc(sm.issued_by || '—')}</b></div>
-          <div><span class="mut">Ledger record</span><br><b>block #${sm.block}</b></div>
+          <div><span class="mut">${T('Slaughterman ID')}</span><br><b>${esc(sm.slaughterman_id)}</b></div>
+          <div><span class="mut">${T('Certificate no.')}</span><br><b>${esc(sm.licence_no || '—')}</b></div>
+          <div><span class="mut">${T('Premises')}</span><br><b>${esc(sm.facility)}</b></div>
+          <div><span class="mut">${T('Valid until')}</span><br><b>${esc(sm.valid_to)}</b> ${valid ? `<span class="pill p-ok">${T('✓ valid today')}</span>` : `<span class="pill p-fail">${T('✗ expired')}</span>`}</div>
+          <div><span class="mut">${T('Issued by')}</span><br><b>${esc(sm.issued_by || '—')}</b></div>
+          <div><span class="mut">${T('Ledger record')}</span><br><b>${T('block')} #${sm.block}</b></div>
         </div>
-        <div class="small" style="margin-top:8px">Photo: ${fs(sm.photo_status)}<br>Certificate: ${fs(sm.cert_doc_status)}</div>
+        <div class="small" style="margin-top:8px">${T('Photo')}: ${fs(sm.photo_status)}<br>${T('Certificate')}: ${fs(sm.cert_doc_status)}</div>
       </div>
     </div>
-    <h3 style="margin-top:14px">Slaughterer certificate</h3>
+    <h3 style="margin-top:14px">${T('Slaughterer certificate')}</h3>
     ${sm.cert_doc_hash ? `<a href="${fileUrl(sm.cert_doc_hash)}" target="_blank" rel="noopener" class="cert-doc">
-        <img src="${fileUrl(sm.cert_doc_hash)}" alt="Slaughterer certificate" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'Open certificate (PDF) ↗'}))"></a>
-        <div class="small mut">Tap to open full size. SHA-256 <span class="mono">${sm.cert_doc_hash.slice(0, 24)}…</span></div>`
-      : `<p class="mut">${sm.restricted ? 'Restricted.' : 'No certificate file on record.'}</p>`}
+        <img src="${fileUrl(sm.cert_doc_hash)}" alt="${esc(T('Slaughterer certificate'))}" data-pdf="${esc(T('Open certificate (PDF) ↗'))}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:this.dataset.pdf}))"></a>
+        <div class="small mut">${T('Tap to open full size.')} SHA-256 <span class="mono">${sm.cert_doc_hash.slice(0, 24)}…</span></div>`
+      : `<p class="mut">${sm.restricted ? T('Restricted.') : T('No certificate file on record.')}</p>`}
   </div>`;
   const close = () => { m.remove(); document.removeEventListener('keydown', esc_); };
   const esc_ = e => e.key === 'Escape' && close();

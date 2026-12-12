@@ -21,7 +21,28 @@ HC_USER=admin HC_PASS='choose-a-password' .venv/bin/python app/server.py --port 
 ```
 - `http://HOST:8090/` is the consumer page: scan or type a code. QR codes open `/v/<code>`.
 - `http://HOST:8090/portal` is the staff portal: a **dashboard** (facilities cleared, product verdicts, items needing attention, recent ledger activity, slaughtermen licences, sign-in activity), plus the authority, slaughterhouse, processor and ledger screens.
-- `http://HOST:8090/login` is the staff sign-in page. Sessions are a signed cookie lasting 12 hours (HttpOnly, SameSite=Lax, Secure on HTTPS); changing `HC_PASS` signs everyone out. After 8 failed sign-ins in 15 minutes an address is blocked for the rest of that window (30 for a username from any address). Sign-ins are logged to `data/access.log`. Scripts can still use HTTP Basic auth.
+- `http://HOST:8090/login` is the staff sign-in page. Sessions are a signed cookie lasting 12 hours (HttpOnly, SameSite=Lax, Secure on HTTPS). After 8 failed sign-ins in 15 minutes an address is blocked for the rest of that window (30 for a username from any address). Scripts can still use HTTP Basic auth.
+
+### Staff accounts and roles
+Accounts live in `data/users.json` (PBKDF2-SHA256 password hashes, file mode 0600). On first start the `HC_USER` / `HC_PASS` account is created as an **admin**. If you change `HC_PASS` later, that admin's password is reset to the new value. The admin adds everyone else in **portal → Users**. Each new account gets a one-time temporary password and must choose its own password at first sign-in.
+
+| Role | Can do |
+|---|---|
+| Admin | everything, including user accounts, the tamper test and resetting the demo |
+| Halal authority | act as the authority: certificates, inspections, suspensions, licences, recalls, document uploads |
+| Facility | act only as its own organisation: slaughter batches, product lots, hand-overs, recalls of its own lots, pack labels |
+| Viewer | read-only dashboard and ledger |
+
+Every ledger entry records which account entered it (`entered_by`). Sign-ins, account changes and entries go to `data/access.log`. Resetting a password or disabling an account signs that person out at once.
+
+### Recalls
+The authority, or the organisation that made an item, can sign a **RECALL_ITEM** record (portal → Authority or Processing). Every product made from the recalled item then shows a red **RECALLED** banner with the reason. The halal verdict stays visible but faded. Demo: **HC-1006**.
+
+### Per-pack labels and cloned-label alerts
+Portal → Processing → *Pack labels* prints a sheet with one QR code per pack: `/v/CODE?s=SERIAL&k=TAG`, where `TAG` is an HMAC over the code and serial with a server secret (`data/.label_key`). A made-up serial or tag shows *not a valid label*. Each consumer scan is counted in `data/scans.db`. The device is stored as a keyed hash, never the raw IP. Scans by signed-in staff are not counted. If one pack's label is scanned on `HC_CLONE_DEVICES` (default 3) or more different phones, the consumer sees a warning and the dashboard raises an alert. On a demo server the home page offers three sample labels: genuine, copied and forged.
+
+### Bahasa Melayu / English
+The consumer pages have a **BM | EN** switch. The choice is remembered on the device, and phones set to Malay start in BM. The staff portal is in English.
 
 On first start it seeds the demo network into `data/` (ledger, demo signing keys, sample photos). `data/` is git-ignored and never reaches the repo.
 To run it as a service, see `deploy/halal-chain.service`.
@@ -71,12 +92,13 @@ Write rules: only the authority's key can certify, inspect or suspend. Only a fa
 | HC-1002 | Beef rendang: slaughtered *before* the RPH failed inspection and was suspended | ⚠️ Verified with note |
 | HC-1003 | Minced beef: slaughtered *after* the suspension | ❌ Not verified |
 | HC-1004 | Chicken: RPH certificate expired, inspection overdue | ❌ Not verified |
+| HC-1006 | Chicken balls: lot recalled by the authority (supplier's certificate withdrawn) | ⛔ Recalled |
 | HC-9999 | Not on the ledger (fake label) | ❓ Not found |
 
 ## POC shortcuts and path to production
 - **One node, and it holds every organisation's key.** In production, run a permissioned network (e.g. Hyperledger Fabric or Besu) with validator nodes at JAKIM, the state JAINs and DVS. Each company signs with its own key on a device or HSM.
 - Pull certificate status from JAKIM's systems (MYeHALAL) instead of re-keying it. Add the DVS veterinary health mark and recognised foreign certification bodies for imported meat.
 - Add mass balance: limit how many halal packs can be labelled from a batch's weight, so one genuine batch can't "cover" unlimited product.
-- Use serialised, tamper-evident QR labels (one code per pack, with scan counters to spot cloned labels).
+- Print per-pack labels on tamper-evident stock. Rotate `data/.label_key` per production line and keep it in an HSM.
 - Optional evidence: slaughter-line CCTV or IoT hashes anchored per batch.
 - Reference standard: MS1500:2019 (halal food).
