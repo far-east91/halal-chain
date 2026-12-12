@@ -1,0 +1,11 @@
+# Daily backup of the app's data/ folder. Install together with halal-chain-backup.timer:
+#   cp deploy/halal-chain-backup.* /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now halal-chain-backup.timer
+# Edit User / paths to match the install (shown: RunCloud user "halal").
+[Unit]
+Description=HalalChain data backup
+[Service]
+Type=oneshot
+User=halal
+WorkingDirectory=/home/halal/webapps/halal-chain
+ExecStart=/home/halal/webapps/halal-chain/.venv/bin/python scripts/backup.py --data data --dest /home/halal/backups/halal-chain --keep 14

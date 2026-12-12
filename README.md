@@ -41,6 +41,29 @@ The authority, or the organisation that made an item, can sign a **RECALL_ITEM**
 ### Per-pack labels and cloned-label alerts
 Portal → Processing → *Pack labels* prints a sheet with one QR code per pack: `/v/CODE?s=SERIAL&k=TAG`, where `TAG` is an HMAC over the code and serial with a server secret (`data/.label_key`). A made-up serial or tag shows *not a valid label*. Each consumer scan is counted in `data/scans.db`. The device is stored as a keyed hash, never the raw IP. Scans by signed-in staff are not counted. If one pack's label is scanned on `HC_CLONE_DEVICES` (default 3) or more different phones, the consumer sees a warning and the dashboard raises an alert. On a demo server the home page offers three sample labels: genuine, copied and forged.
 
+### Report a problem (consumers → authority)
+Under every scan result there is a **🚩 Report a problem with this product** button. The shopper picks what is wrong (copied label, code not found, tampered pack, doubts…). They can add the shop, the town or their GPS location, a photo (shrunk on the phone to about 1600 px) and, if they choose, a phone number or email.
+Reports are **tips, not ledger records**. Anyone can send one, so they go to `data/reports.db` (photos to `data/reports/`), and the halal authority triages them in **portal → Reports** (new → investigating → closed, with an officer note).
+Only admin, authority and viewer accounts can see them. Facility accounts cannot. Each phone can send 5 reports an hour, with 300 a day in total, and the phone itself is stored only as a keyed hash.
+On the GitHub Pages site the button opens the same product on the live server.
+
+### Public directory of halal premises
+`/directory` lists every slaughterhouse and processor with its certificates, scope, current status (certified / suspended / expired), last inspection result and next inspection due date. It is worked out from the ledger on the day.
+Inspection findings and people's details are not shown. The GitHub Pages export includes it too (`directory/`).
+
+### Weight check (mass balance)
+Each new product lot must state **packs**, **net kg per pack** and **meat share %**. A lot may not claim more meat than its inputs still hold.
+A slaughter batch holds `head count × usable kg per animal`: poultry 1.6, cattle 220, buffalo 240, goat 16, sheep 20 (placeholders in `YIELD_KG`, `app/contracts.py`). Anything earlier lots used is subtracted.
+- **Too many packs:** the lot is refused before it is signed. The portal form shows the calculation as you type.
+- **Consumer view:** the scan page shows a *Pack count fits the meat available* check, for example "2,300 packs × 1.5 kg = 3,450 kg, drawn from AS-2612-001".
+- **Recalled inputs:** they cannot be used in new lots.
+
+Demo: as Dapur Nusantara, try 2,000 × 1 kg packs from AS-2612-002 (1,230 kg left).
+
+### Backups
+`scripts/backup.py --dest DIR --keep 14` writes `halal-chain-<time>.tar.gz` (mode 0600) holding the ledger, keys, accounts, files and the scan/report databases. SQLite files are copied safely while the app runs.
+`deploy/halal-chain-backup.{service,timer}` run it daily at 03:15. The archives hold signing keys and password hashes, so keep off-site copies somewhere private.
+
 ### Bahasa Melayu / English
 The consumer pages have a **BM | EN** switch. The choice is remembered on the device, and phones set to Malay start in BM. The staff portal is in English.
 
@@ -74,6 +97,7 @@ Every scan recomputes the rules from the ledger. No stored "halal = true" flag e
 3. The slaughterman was licensed, attached to that facility, and the licence was valid.
 4. The record was written within `MAX_RECORDING_DELAY_DAYS` (3) of the work. This means a suspended facility can't backdate batches.
 5. The ledger's hashes and signatures are all intact.
+6. A lot's packs × weight × meat share fits the meat its inputs still held (mass balance; refused at write time).
 
 A product made while compliant from a facility that is **now** suspended shows as *verified with a note*.
 
@@ -98,7 +122,7 @@ Write rules: only the authority's key can certify, inspect or suspend. Only a fa
 ## POC shortcuts and path to production
 - **One node, and it holds every organisation's key.** In production, run a permissioned network (e.g. Hyperledger Fabric or Besu) with validator nodes at JAKIM, the state JAINs and DVS. Each company signs with its own key on a device or HSM.
 - Pull certificate status from JAKIM's systems (MYeHALAL) instead of re-keying it. Add the DVS veterinary health mark and recognised foreign certification bodies for imported meat.
-- Add mass balance: limit how many halal packs can be labelled from a batch's weight, so one genuine batch can't "cover" unlimited product.
+- Mass balance uses placeholder yields per animal. Replace them with weighed carcass weights recorded at the slaughterhouse.
 - Print per-pack labels on tamper-evident stock. Rotate `data/.label_key` per production line and keep it in an HSM.
 - Optional evidence: slaughter-line CCTV or IoT hashes anchored per batch.
 - Reference standard: MS1500:2019 (halal food).

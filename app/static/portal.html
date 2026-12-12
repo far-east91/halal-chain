@@ -9,10 +9,10 @@
 <body>
 <header class="top">
   <img src="/static/logo.svg" width="30" height="30" alt="">
-  <div><b>HalalChain</b> <small>Staff portal</small></div>
+  <div style="white-space:nowrap"><b>HalalChain</b> <small>Staff portal</small></div>
   <nav id="nav">
-    <a href="#dashboard">Dashboard</a><a href="#authority">Authority</a><a href="#slaughter">Slaughterhouse</a>
-    <a href="#process">Processing</a><a href="#ledger">Ledger</a><a href="#users">Users</a><a href="/" target="_blank" title="Consumer view">Consumer ↗</a>
+    <a href="#dashboard">Dashboard</a><a href="#authority">Authority</a><a href="#slaughter" title="Slaughterhouse (RPH)">Slaughter</a>
+    <a href="#process">Processing</a><a href="#reports">Reports</a><a href="#ledger">Ledger</a><a href="#users">Users</a><a href="/" target="_blank" title="Public consumer page">Public ↗</a>
   </nav>
   <div class="who" id="who"></div>
 </header>
@@ -28,13 +28,14 @@ const orgName = id => (S.facilities.find(f => f.org_id === id) || {}).name || (S
 const opts = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const orgsBy = roles => S.facilities.filter(f => roles.includes(f.role)).map(f => [f.org_id, `${f.name} (${f.org_id})`]);
 
-let D = null, ME = null, U = null;
+let D = null, ME = null, U = null, R = null;
 const isAdmin = () => ME.role === 'admin';
 function tabsFor(me) {     // which screens each role can use (the server enforces the same rules)
   const t = ['dashboard'];
   if (me.role === 'admin' || me.role === 'authority') t.push('authority');
   if (me.role === 'admin' || (me.role === 'facility' && me.org_role === 'slaughterhouse')) t.push('slaughter');
   if (me.role === 'admin' || (me.role === 'facility' && ['slaughterhouse', 'processor'].includes(me.org_role))) t.push('process');
+  if (['admin', 'authority', 'viewer'].includes(me.role)) t.push('reports');
   t.push('ledger');
   if (me.role === 'admin') t.push('users');
   return t;
@@ -44,14 +45,14 @@ async function route() {
   const allowed = tabsFor(ME);
   let tab = (location.hash || '#dashboard').slice(1);
   if (!allowed.includes(tab)) tab = 'dashboard';
-  [S, D, U] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null,
-    tab === 'users' ? api('/api/portal/users') : null]);
+  [S, D, U, R] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null,
+    tab === 'users' ? api('/api/portal/users') : null, tab === 'reports' ? api('/api/portal/reports') : null]);
   document.querySelectorAll('#nav a').forEach(a => {
     const h = a.getAttribute('href');
     a.classList.toggle('on', h === '#' + tab);
     if (h.startsWith('#')) a.hidden = !allowed.includes(h.slice(1));
   });
-  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, ledger, users }[tab])();
+  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, reports, ledger, users }[tab])();
   (bind[tab] || (() => {}))();
   labelCells();
 }
@@ -117,6 +118,10 @@ function dashboard() {
         <div class="small mut">${esc(r.sub)}</div><div class="small mut">signed by ${esc(r.actor)}${r.entered_by ? ` · entered by <b>${esc(r.entered_by)}</b>` : ''} · ${ago(r.time)}</div></div></li>`).join('')}</ul></div>
     <div>
       ${labelsCard(D.labels)}
+      ${tabsFor(ME).includes('reports') ? `<div class="card"><div class="card-h"><h2>Consumer reports</h2><a href="#reports" class="small">Open →</a></div>
+        <div class="row" style="gap:18px"><div><div class="kpi-v" style="font-size:26px;color:${k.reports_new ? 'var(--r)' : 'inherit'}">${k.reports_new}</div><div class="small mut">new</div></div>
+        <div><div class="kpi-v" style="font-size:26px">${k.reports_open - k.reports_new}</div><div class="small mut">being investigated</div></div>
+        <div class="small mut" style="flex:1;min-width:160px">Shoppers can tap “Report a problem” on any scan result. Reports are tips, not ledger records.</div></div></div>` : ''}
       <div class="card"><div class="card-h"><h2>Slaughtermen licences</h2><a href="#authority" class="small">Manage →</a></div>
         <div class="sms">${D.slaughtermen.map(m => `<button type="button" class="smc" data-smv="${esc(m.id)}">
           ${m.photo_hash ? `<img src="/files/${m.photo_hash}" alt="">` : '<span class="noimg">👤</span>'}
@@ -259,9 +264,16 @@ function transferForm(actor, held) {
     <label style="margin-top:8px">Note<input name="note" placeholder="Truck / DO number"></label>
     <p><button ${held.length ? '' : 'disabled'}>Sign &amp; transfer</button></p></form>`;
 }
+const kg = n => `${Math.round(n).toLocaleString()} kg`;
+function meter(i) {
+  if (i.capacity_kg == null) return '<span class="small mut">not declared</span>';
+  const pct = i.capacity_kg ? Math.min(100, 100 * i.used_kg / i.capacity_kg) : 100;
+  return `<div class="small">${kg(i.left_kg)} of ${kg(i.capacity_kg)}</div><div class="meter" title="${Math.round(pct)}% used"><i class="${pct >= 99 ? 'full' : pct >= 85 ? 'hi' : ''}" style="width:${pct}%"></i></div>`;
+}
 function heldTable(held) {
-  return `<div class="card"><h2>Items you hold (${held.length})</h2><div class="scroll"><table><tr><th>ID</th><th>Type</th><th>Date</th><th>Block</th><th></th></tr>
-    ${held.map(i => `<tr><td class="mono">${esc(i.id)}</td><td>${i.kind === 'batch' ? 'Slaughter batch · ' + esc(i.species) : esc(i.product_name)}</td><td>${i.date}</td><td>#${i.block}</td>
+  return `<div class="card"><h2>Items you hold (${held.length})</h2><div class="scroll"><table><tr><th>ID</th><th>Type</th><th>Date</th><th>Meat left (mass balance)</th><th>Block</th><th></th></tr>
+    ${held.map(i => `<tr><td class="mono">${esc(i.id)}</td><td>${i.kind === 'batch' ? 'Slaughter batch · ' + esc(i.species) : esc(i.product_name)}</td><td>${i.date}</td>
+    <td>${meter(i)}</td><td>#${i.block}</td>
     <td><a href="/v/${encodeURIComponent(i.id)}" target="_blank">check ↗</a></td></tr>`).join('')}</table></div></div>`;
 }
 
@@ -273,7 +285,7 @@ function process() {
   const f = S.facilities.find(x => x.org_id === actP);
   const held = S.items.filter(i => i.holder === actP);
   const inputs = held.map(i => `<label style="display:flex;gap:6px;color:var(--ink)"><input type="checkbox" name="inputs" value="${esc(i.id)}" style="width:auto">
-     ${esc(i.id)} <span class="mut">— ${i.kind === 'batch' ? esc(i.species) + ' batch' : esc(i.product_name)}, ${i.date}</span></label>`).join('') || '<p class="mut">You hold no batches. Transfer one to this facility first.</p>';
+     <span class="nowrap">${esc(i.id)}</span> <span class="mut">— ${i.kind === 'batch' ? esc(i.species) + ' batch' : esc(i.product_name)}, ${i.date}</span></label>`).join('') || '<p class="mut">You hold no batches. Transfer one to this facility first.</p>';
   return `<div class="card row"><label style="flex:1">Acting as (signing key)<select id="actP">${opts(list, actP)}</select></label><div>${pill(f.standing)}</div></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
   <form class="card" data-type="PROCESS_LOT" data-actor="${esc(actP)}"><h2>Create product lot &amp; QR label</h2>
@@ -283,7 +295,10 @@ function process() {
     <label>Product name<input name="product_name" placeholder="Nugget Ayam 1kg"></label>
     <label>Process date<input type="date" name="process_date" value="${today()}"></label>
     <label>Best before<input type="date" name="expiry_date"></label>
-    <label>Packs in lot<input type="number" name="units" min="1"></label></div>
+    <label>Packs in lot<input type="number" name="units" min="1" required></label>
+    <label>Net weight per pack (kg)<input type="number" name="pack_kg" min="0.01" max="100" step="0.01" placeholder="1.0" required></label>
+    <label>Meat share (%)<input type="number" name="meat_pct" min="1" max="100" value="100" title="Share of the pack that is meat from these inputs, e.g. 70 for sausages"></label></div>
+    <div class="mb-hint" id="mb-hint">Tick the inputs and enter packs and weight to see the mass-balance check.</div>
     <p><button>Sign &amp; create</button></p><div class="precheck"></div></form>
   ${transferForm(actP, held)}
   ${recallForm(actP, S.items.filter(i => i.org_id === actP))}
@@ -317,6 +332,35 @@ function packLabelsForm(lots) {
 
 // ---------------------------------------------------------------- users (admin)
 const ROLE_HELP = { admin: 'everything, including user accounts', authority: 'certificates, inspections, slaughtermen, recalls', facility: "only its own organisation's batches, lots, hand-overs and recalls", viewer: 'read-only (dashboard and ledger)' };
+// ---------------------------------------------------------------- consumer reports
+const RST = { new: ['p-fail', 'New'], investigating: ['p-warn', 'Investigating'], closed: ['p-ok', 'Closed'] };
+function reports() {
+  const c = R.counts;
+  const row = x => `<div class="card rp-item" style="border-left:5px solid ${x.status === 'new' ? 'var(--r)' : x.status === 'investigating' ? 'var(--a)' : 'var(--g)'}">
+    <div class="card-h"><h2 style="font-size:16px">#${x.id} · <a href="/v/${encodeURIComponent(x.code)}${x.serial ? '?s=' + encodeURIComponent(x.serial) : ''}" target="_blank" class="mono">${esc(x.code)}</a>${x.serial ? ` pack #${esc(x.serial)}` : ''} — ${esc(x.category_label)}</h2>
+      <span class="pill ${RST[x.status][0]}">${RST[x.status][1]}</span></div>
+    <div class="grid small" style="margin-bottom:8px">
+      <div><span class="mut">Received</span><br>${esc(x.t.replace('T', ' '))}${x.demo ? ' <span class="pill p-na">demo</span>' : ''}</div>
+      <div><span class="mut">Result shopper saw</span><br>${esc(x.verdict || '—')}</div>
+      <div><span class="mut">Shop</span><br>${esc(x.shop || '—')}</div>
+      <div><span class="mut">Place</span><br>${esc(x.location || '—')}${x.lat != null ? ` <a href="https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lon}#map=17/${x.lat}/${x.lon}" target="_blank" rel="noopener">map ↗</a>` : ''}</div>
+      <div><span class="mut">Contact</span><br>${esc(x.contact || 'not given')}</div></div>
+    ${x.message ? `<p style="margin:0 0 8px;white-space:pre-wrap">${esc(x.message)}</p>` : ''}
+    ${x.photo ? `<a href="/portal/report-photo/${encodeURIComponent(x.photo)}" target="_blank"><img src="/portal/report-photo/${encodeURIComponent(x.photo)}" alt="photo" style="max-width:220px;max-height:220px;border-radius:8px;border:1px solid var(--line)"></a>` : ''}
+    ${x.handled_by ? `<div class="small mut">Last update by ${esc(x.handled_by)} · ${esc((x.handled_t || '').replace('T', ' '))}</div>` : ''}
+    ${R.can_edit ? `<div class="row" style="margin-top:8px;align-items:flex-end">
+      <label style="flex:2;min-width:200px">Officer note<input data-note="${x.id}" value="${esc(x.note || '')}" maxlength="1000" placeholder="Action taken, e.g. visited shop, seized 12 packs"></label>
+      <label style="flex:1;min-width:140px">Status<select data-st="${x.id}">${opts(R.statuses.map(s_ => [s_, RST[s_][1]]), x.status)}</select></label>
+      <button type="button" class="sec" data-save="${x.id}">Save</button></div>` : (x.note ? `<div class="small"><b>Officer note:</b> ${esc(x.note)}</div>` : '')}
+  </div>`;
+  const open = R.reports.filter(x => x.status !== 'closed'), done = R.reports.filter(x => x.status === 'closed');
+  return `<div class="card"><div class="card-h"><h2>Consumer reports</h2><span class="small mut">${c.new} new · ${c.investigating} investigating · ${c.closed} closed</span></div>
+    <p class="small mut" style="margin:0">Sent by shoppers from the scan page (“Report a problem”). These are tips, not ledger records: anyone can send one, so check before acting.
+    The sender's phone is kept only as an anonymous fingerprint; contact details are shown only to authority staff.</p></div>
+    ${open.map(row).join('') || '<div class="card empty">No open reports.</div>'}
+    ${done.length ? `<details class="card"><summary><b>Closed (${done.length})</b></summary>${done.map(row).join('')}</details>` : ''}`;
+}
+
 function users() {
   const orgOpts = U.orgs.filter(o => o.role !== 'authority').map(o => [o.org_id, `${o.name} (${o.role})`]);
   const roleOpts = Object.entries(U.roles);
@@ -437,6 +481,18 @@ const bind = {
   },
   process() {
     document.getElementById('actP').onchange = e => { actP = e.target.value; route(); };
+    const lf = main.querySelector('form[data-type="PROCESS_LOT"]'), hint = document.getElementById('mb-hint');
+    const upd = () => {        // same rule as the server: packs x kg x meat% must fit what the inputs have left
+      const p = formPayload(lf), ins = (p.inputs || []).map(id => S.items.find(i => i.id === id));
+      const need = (+p.units || 0) * (+p.pack_kg || 0) * (+(p.meat_pct || 100)) / 100;
+      if (!ins.length || !need) { hint.className = 'mb-hint'; hint.textContent = 'Tick the inputs and enter packs and weight to see the mass-balance check.'; return; }
+      const unknown = ins.some(i => i.left_kg == null), left = ins.reduce((a, i) => a + (i.left_kg || 0), 0);
+      const bad = !unknown && need > left + 0.5;
+      hint.className = 'mb-hint' + (bad ? ' bad' : '');
+      hint.innerHTML = `Needs <b>${kg(need)}</b> of meat · inputs have <b>${unknown ? 'no weight limit declared' : kg(left)}</b> left. ` +
+        (bad ? `<b>Too many packs</b>: at most ${Math.floor(left / ((+p.pack_kg) * (+(p.meat_pct || 100)) / 100)).toLocaleString()} packs of ${p.pack_kg} kg.` : '✓ Fits.');
+    };
+    lf.addEventListener('input', upd); lf.addEventListener('change', upd);
     document.getElementById('pl-go').onclick = () => {
       const lot = document.getElementById('pl-lot').value, a = document.getElementById('pl-a').value, b = document.getElementById('pl-b').value;
       window.open(`/portal/labels?lot=${encodeURIComponent(lot)}&from=${a}&to=${b}`, '_blank');
@@ -450,6 +506,15 @@ const bind = {
     main.querySelectorAll('[data-smv]').forEach(b => b.onclick = () => {
       const m = S.slaughtermen.find(x => x.slaughterman_id === b.dataset.smv);
       showSlaughterman({ ...m, facility: orgName(m.org_id) });
+    });
+  },
+  reports() {
+    main.querySelectorAll('[data-save]').forEach(b => b.onclick = async () => {
+      const id = b.dataset.save;
+      try {
+        await api('/api/portal/reports', { id: +id, status: main.querySelector(`[data-st="${id}"]`).value, note: main.querySelector(`[data-note="${id}"]`).value });
+        toast(`Report #${id} updated`); route();
+      } catch (err) { toast(err.message, true); }
     });
   },
   ledger() {

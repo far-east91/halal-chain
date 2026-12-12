@@ -91,6 +91,7 @@ def main():
         segno.make(f"{site_url}/v/{code}/", error="m").save(os.path.join(a.out, "qr", f"{code}.svg"), scale=6, border=2)
     dump("data/products.json", [{"code": k, "name": v["product_name"]} for k, v in st.items.items() if v["kind"] == "lot"])
     dump("data/chain.json", chain)
+    dump("data/directory.json", {"today": str(today), "facilities": C.directory(st, today)})
 
     # pages and assets
     for f in ("common.js", "i18n.js", "diagram.js", "chaincheck.js", "style.css", "logo.svg", "jsQR.js"):
@@ -99,26 +100,31 @@ def main():
             shutil.copy(src, os.path.join(a.out, "static", f))
         elif f == "jsQR.js":
             print("note: app/static/jsQR.js missing (run scripts/setup.sh); in-page camera scan will be unavailable")
-    with open(os.path.join(APP, "static", "index.html"), encoding="utf-8") as fh:
-        html = fh.read()
     cfg = json.dumps({"base": base, "portal": a.portal or site_url, "snapshot": str(today)})
-    html = html.replace('"/static/', f'"{base}static/')
-    html = html.replace(f'<script src="{base}static/common.js"></script>',
-                        f'<script>window.HC_STATIC = {cfg};</script>\n<script src="{base}static/common.js"></script>\n'
-                        f'<script src="{base}static/chaincheck.js"></script>', 1)
-    assert "window.HC_STATIC" in html, "index.html layout changed; update export_static.py"
-    def _ver(m):  # cache-busting: style.css?v=<content hash>
-        f = os.path.join(a.out, "static", m[2])
-        if not os.path.exists(f):
-            return m[0]
-        with open(f, "rb") as fh:
-            return f'"{m[1]}{m[2]}?v={hashlib.sha256(fh.read()).hexdigest()[:10]}"'
-    html = re.sub(r'"(' + re.escape(base) + r'static/)([\w.-]+)"', _ver, html)
-    pages = ["index.html", "404.html"] + [f"v/{c}/index.html" for c in codes]
-    for p in pages:
+
+    def page(name, chaincheck):
+        with open(os.path.join(APP, "static", name), encoding="utf-8") as fh:
+            html = fh.read()
+        html = html.replace('"/static/', f'"{base}static/')
+        extra = f'\n<script src="{base}static/chaincheck.js"></script>' if chaincheck else ""
+        html = html.replace(f'<script src="{base}static/common.js"></script>',
+                            f'<script>window.HC_STATIC = {cfg};</script>\n<script src="{base}static/common.js"></script>{extra}', 1)
+        assert "window.HC_STATIC" in html, f"{name} layout changed; update export_static.py"
+
+        def _ver(m):  # cache-busting: style.css?v=<content hash>
+            f = os.path.join(a.out, "static", m[2])
+            if not os.path.exists(f):
+                return m[0]
+            with open(f, "rb") as fh:
+                return f'"{m[1]}{m[2]}?v={hashlib.sha256(fh.read()).hexdigest()[:10]}"'
+        return re.sub(r'"(' + re.escape(base) + r'static/)([\w.-]+)"', _ver, html)
+
+    html, dhtml = page("index.html", True), page("directory.html", False)
+    pages = [(p, html) for p in ["index.html", "404.html"] + [f"v/{c}/index.html" for c in codes]] + [("directory/index.html", dhtml)]
+    for p, body in pages:
         os.makedirs(os.path.dirname(os.path.join(a.out, p)) or a.out, exist_ok=True)
         with open(os.path.join(a.out, p), "w", encoding="utf-8") as fh:
-            fh.write(html)
+            fh.write(body)
     open(os.path.join(a.out, ".nojekyll"), "w").close()
     print(f"static site: {len(codes)} codes, {len(chain)} blocks, {len(filemap)} documents → {a.out}")
 

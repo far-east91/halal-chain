@@ -26,6 +26,8 @@ import segno
 import contracts as C
 from auth import COOKIE, ROLES, SESSION_HOURS, Auth
 from labels import Labels
+from reports import CATEGORIES, STATUSES, Reports, sniff
+import reports as RP
 import seed as S
 from files import FileStore
 from ledger import Keystore, Ledger, make_tx
@@ -62,7 +64,7 @@ FILES = FileStore(os.path.join(DATA, "files"))
 # Slaughterman photo & certificate on the public scan page (personal data: PDPA). Set 0 for staff-only.
 PUBLIC_PERSON_DOCS = os.environ.get("HC_PUBLIC_PERSON_DOCS", "1") == "1"
 CODE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-AUTH = LABELS = None  # set in main() once the data directory exists
+AUTH = LABELS = REPORTS = None  # set in main() once the data directory exists
 FACILITY_TX = {"SLAUGHTER_BATCH", "PROCESS_LOT", "TRANSFER", "RECALL_ITEM"}
 OPEN_USER = {"username": "admin", "name": "Administrator", "role": "admin", "org_id": None, "must_change": False}
 
@@ -158,6 +160,10 @@ class H(BaseHTTPRequestHandler):
             return role == "facility" and actor == self.user.get("org_id") and typ in FACILITY_TX
         if perm == "upload":
             return role == "authority"
+        if perm == "reports":           # read consumer reports (they can hold a phone number)
+            return role in ("authority", "viewer")
+        if perm == "reports_edit":
+            return role == "authority"
         return False
 
     def deny(self, why="Your account does not have permission for this."):
@@ -237,6 +243,11 @@ class H(BaseHTTPRequestHandler):
             return self.static("index.html")
         if p.startswith("/static/"):
             return self.static(p[len("/static/"):])
+        if p in ("/directory", "/directory/"):
+            return self.static("directory.html")
+        if p == "/api/directory":
+            chain, _ = snapshot()
+            return self.send(200, {"today": str(date.today()), "facilities": C.directory(C.build_state(chain), date.today())})
         if p.startswith("/api/verify/"):
             code = unquote(p[len("/api/verify/"):]).strip().upper()
             if not CODE_RE.match(code):
@@ -295,6 +306,16 @@ class H(BaseHTTPRequestHandler):
             if self.authed(page=True):
                 self.label_sheet(q)
             return
+        if p.startswith("/portal/report-photo/"):
+            if not self.authed():
+                return
+            if not self.can("reports"):
+                return self.deny()
+            got = REPORTS.photo(p.rsplit("/", 1)[1])
+            if not got:
+                return self.send(404, {"error": "not found"})
+            return self.send(200, got[0], got[1], extra={
+                "Content-Security-Policy": "default-src 'none'; img-src data:; sandbox", "Content-Disposition": "inline"})
         if p.startswith("/api/portal/"):
             if not self.authed(allow_must_change=p == "/api/portal/me"):
                 return
@@ -308,6 +329,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(403, {"error": "cross-site request refused"})
         if p == "/api/login":
             return self.login()
+        if p == "/api/report":
+            return self.report()
         if not p.startswith("/api/portal/"):
             return self.send(404, {"error": "not found"})
         action = p[len("/api/portal/"):]
@@ -321,6 +344,15 @@ class H(BaseHTTPRequestHandler):
             return self.change_password(data)
         if action == "users":
             return self.users_post(data)
+        if action == "reports":
+            if not self.can("reports_edit"):
+                return self.deny("Only the halal authority can update reports.")
+            try:
+                REPORTS.update(int(data.get("id")), str(data.get("status")), str(data.get("note") or ""), self.user["username"])
+            except (TypeError, ValueError) as e:
+                return self.send(400, {"error": str(e)})
+            AUTH.log("report.update", self.user["username"], self.ip(), f"#{data.get('id')} → {data.get('status')}")
+            return self.send(200, {"ok": True})
         if action == "upload":
             if not self.can("upload"):
                 return self.deny()
@@ -340,6 +372,8 @@ class H(BaseHTTPRequestHandler):
                 S.seed(DATA)
             LABELS.reset()
             LABELS.seed_demo()
+            REPORTS.reset()
+            REPORTS.seed_demo()
             AUTH.log("demo.reset", self.user["username"], self.ip())
             return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
@@ -367,13 +401,14 @@ class H(BaseHTTPRequestHandler):
             for k, v in st.items.items():
                 items.append({"id": k, "kind": v["kind"], "org_id": v["org_id"], "holder": C.holder(st, k),
                               "date": C.item_date(v), "species": v.get("species"), "product_name": v.get("product_name"),
-                              "inputs": v.get("inputs", []), "block": v["block"]})
+                              "inputs": v.get("inputs", []), "block": v["block"], "units": v.get("units"),
+                              "capacity_kg": C.capacity_kg(v), "used_kg": st.used.get(k, 0), "left_kg": C.remaining_kg(st, k)})
             return self.send(200, {
                 "authority": st.authority, "today": str(date.today()),
                 "facilities": C.facility_summary(st, date.today()),
                 "slaughtermen": [{**s_, "photo_status": FILES.check(s_.get("photo_hash")), "cert_doc_status": FILES.check(s_.get("cert_doc_hash"))}
                                  for s_ in st.slaughtermen.values()], "items": items,
-                "config": {"max_audit_age_days": C.MAX_AUDIT_AGE_DAYS, "max_recording_delay_days": C.MAX_RECORDING_DELAY_DAYS,
+                "config": {"yield_kg": C.YIELD_KG, "max_audit_age_days": C.MAX_AUDIT_AGE_DAYS, "max_recording_delay_days": C.MAX_RECORDING_DELAY_DAYS,
                            "species": C.SPECIES, "scopes": C.SCOPES, "roles": C.ROLES},
                 "recalls": {k: v["reason"] for k, v in st.recalls.items()},
                 "integrity": problems, "height": len(chain)})
@@ -392,6 +427,11 @@ class H(BaseHTTPRequestHandler):
                                    "orgs": [{"org_id": o["org_id"], "name": o["name"], "role": o["role"]} for o in st.orgs.values()]})
         if what == "dashboard":
             return self.send(200, self.dashboard(chain, problems, st))
+        if what == "reports":
+            if not self.can("reports"):
+                return self.deny()
+            return self.send(200, {"reports": REPORTS.list(), "counts": REPORTS.counts(), "statuses": STATUSES,
+                                   "can_edit": self.can("reports_edit")})
         if what == "chain":
             return self.send(200, {"blocks": list(reversed(chain)), "integrity": problems})
         self.send(404, {"error": "not found"})
@@ -461,6 +501,13 @@ class H(BaseHTTPRequestHandler):
         for x in lab["suspicious"]:
             alert("fail", f"Possible copied label: {x['code']} pack #{x['serial']} checked on {x['devices']} different phones",
                   f"First {x['first'][:16].replace('T', ' ')}, last {x['last'][:16].replace('T', ' ')}. Inspect shops selling this lot.", "process")
+        rcount = REPORTS.counts()
+        if self.can("reports"):
+            new = [x for x in REPORTS.list(200) if x["status"] == "new"]
+            if new:
+                latest = "; ".join(f"#{x['id']} {x['code']} ({x['category_label'].lower()})" for x in new[:3])
+                alert("warn", f"{len(new)} new consumer report{'s' if len(new) > 1 else ''} to review",
+                      f"Latest: {latest}{' …' if len(new) > 3 else ''}", "reports")
         last, rows = AUTH.recent_log(8, ("login", "logout"))
         day_ago = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
         alerts.sort(key=lambda a: a["level"] != "fail")
@@ -477,6 +524,7 @@ class H(BaseHTTPRequestHandler):
                 "batches": sum(v["kind"] == "batch" for v in st.items.values()),
                 "height": len(chain), "integrity_ok": not problems,
                 "last_block": chain[-1]["timestamp"] if chain else None,
+                "reports_new": rcount["new"], "reports_open": rcount["new"] + rcount["investigating"],
                 "alerts_fail": sum(a["level"] == "fail" for a in alerts), "alerts_warn": sum(a["level"] == "warn" for a in alerts),
             },
             "alerts": alerts, "lots": lots, "slaughtermen": sms, "recent": recent, "labels": lab,
@@ -535,6 +583,48 @@ Each label has its own serial and security code. <button onclick="print()">Print
 <div class="g">{''.join(cells)}</div></body></html>"""
         self.send(200, html.encode(), "text/html; charset=utf-8")
 
+    def report(self):
+        """Public: a consumer flags a product. Untrusted input, rate-limited, stored off-ledger."""
+        if int(self.headers.get("Content-Length") or 0) > 4_000_000:
+            return self.send(413, {"error": "Too large — use a smaller photo."})
+        try:
+            data = self.body(4_000_000)
+            assert isinstance(data, dict)
+        except (ValueError, AssertionError):
+            return self.send(400, {"error": "bad request"})
+        code = str(data.get("code", "")).strip().upper()
+        cat = str(data.get("category", ""))
+        if not CODE_RE.match(code) or cat not in CATEGORIES:
+            return self.send(400, {"error": "Choose what is wrong and give the product code."})
+        clip = lambda k, n: str(data.get(k) or "").strip()[:n]   # noqa: E731
+        msg, shop = clip("message", 1000), clip("shop", 200)
+        if not msg and not shop and not data.get("photo"):
+            return self.send(400, {"error": "Tell us what is wrong, where you bought it, or add a photo."})
+        dev = LABELS.device(self.ip(), self.headers.get("User-Agent", ""))
+        if REPORTS.limited(dev):
+            return self.send(429, {"error": "Too many reports from this phone. Please try again in an hour."})
+        photo = None
+        if data.get("photo"):
+            try:
+                photo = base64.b64decode(str(data["photo"]).split(",")[-1], validate=True)
+            except ValueError:
+                return self.send(400, {"error": "Photo could not be read."})
+            if len(photo) > RP.MAX_PHOTO or not sniff(photo):
+                return self.send(400, {"error": "Photo must be a JPEG, PNG or WebP under 2.5 MB."})
+        def num(k, lo, hi):
+            try:
+                v = float(data.get(k))
+                return round(v, 5) if lo <= v <= hi else None
+            except (TypeError, ValueError):
+                return None
+        chain, problems = snapshot()
+        verdict = C.verify_product(chain, problems, code).get("verdict")
+        rid = REPORTS.add({"code": code, "serial": clip("serial", 12) or None, "category": cat, "message": msg, "shop": shop,
+                           "location": clip("location", 200), "lat": num("lat", -90, 90), "lon": num("lon", -180, 180),
+                           "contact": clip("contact", 100), "device": dev, "verdict": verdict}, photo)
+        AUTH.log("report.new", "public", self.ip(), f"#{rid} {code} {cat}")
+        self.send(200, {"ok": True, "id": rid})
+
     def submit(self, data):
         actor, typ, payload = data.get("actor"), data.get("type"), data.get("payload") or {}
         if not isinstance(payload, dict) or not isinstance(actor, str) or not isinstance(typ, str):
@@ -574,6 +664,12 @@ Each label has its own serial and security code. <button onclick="print()">Print
                     payload["units"] = int(payload["units"])
                 except (TypeError, ValueError):
                     return self.send(400, {"error": "Units must be a number"})
+            for f in ("pack_kg", "meat_pct"):
+                if payload.get(f) not in (None, ""):
+                    try:
+                        payload[f] = round(float(payload[f]), 3)
+                    except (TypeError, ValueError):
+                        return self.send(400, {"error": f"{f}: must be a number"})
             tx = make_tx(LED.keys.get_or_create(actor), actor, typ, payload)
             try:
                 C.validate_tx(st, tx)
@@ -616,13 +712,16 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     a = ap.parse_args()
     os.makedirs(DATA, exist_ok=True)
-    global AUTH, LABELS
+    global AUTH, LABELS, REPORTS
     AUTH = Auth(DATA, USER, PASS)
     LABELS = Labels(DATA)
+    REPORTS = Reports(DATA)
     if not os.path.exists(LED.file):
         S.seed(DATA)
         LABELS.reset()
         LABELS.seed_demo()
+        REPORTS.reset()
+        REPORTS.seed_demo()
         print("Seeded demo network")
     if not AUTH.enabled:
         print("WARNING: no staff accounts (HC_PASS not set) — staff portal is open to anyone who can reach this port")

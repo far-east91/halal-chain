@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HalalChain — Halal premises directory</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/logo.svg">
+</head>
+<body>
+<header class="top">
+  <img src="/static/logo.svg" width="30" height="30" alt="">
+  <div><b>HalalChain</b><br><small data-t="Semak Halal · Verify halal origin">Semak Halal · Verify halal origin</small></div>
+  <nav><a href="/" id="nav-home" data-t="Verify">Verify</a><a href="/directory" class="on" id="nav-dir" data-t="Premises">Premises</a><a href="/portal" id="nav-portal" data-t="Staff">Staff</a>
+    <span class="lang" role="group" aria-label="Language"><button type="button" data-lang="ms">BM</button><button type="button" data-lang="en">EN</button></span></nav>
+</header>
+<main style="max-width:1100px">
+  <div class="card">
+    <h1 data-t="Halal premises directory">Halal premises directory</h1>
+    <p class="mut" style="margin-top:0" data-t="Slaughterhouses and processing plants on the ledger, with their halal certificate and latest inspection. Status is worked out from the ledger today, not typed in by hand.">Slaughterhouses and processing plants on the ledger.</p>
+    <div class="dir-tools">
+      <input id="q" type="search" data-tp="Search name, town or certificate number" placeholder="Search name, town or certificate number" autocomplete="off">
+      <select id="fs"></select>
+      <select id="fst"></select>
+    </div>
+    <p class="small mut" id="count" style="margin-bottom:0"></p>
+  </div>
+  <div class="dir-list" id="list"></div>
+</main>
+<footer data-t="Proof of concept. The halal authority, companies and certificates shown are simulated.">Proof of concept. The halal authority, companies and certificates shown are simulated.</footer>
+<script src="/static/common.js"></script>
+<script src="/static/i18n.js"></script>
+<script>
+const STATUS = {
+  certified: ['p-ok', 'Halal certified'], suspended: ['p-fail', 'Certificate suspended'],
+  expired: ['p-warn', 'Certificate expired'], not_certified: ['p-warn', 'Not currently certified'],
+};
+const CERT = { active: 'active', suspended: 'suspended', revoked: 'revoked', expired: 'expired' };
+const ROLE = { slaughterhouse: 'Slaughterhouse (RPH)', processor: 'Processing plant' };
+const SP = { poultry: 'poultry', cattle: 'cattle', buffalo: 'buffalo', goat: 'goat', sheep: 'sheep', processing: 'processing' };
+let DATA = null;
+
+function card(f) {
+  const [pc, pt] = STATUS[f.status] || STATUS.not_certified;
+  const li = f.last_inspection;
+  return `<div class="dir-card ${f.status}">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;flex-wrap:nowrap;gap:8px">
+      <div><h3>${esc(f.name)}</h3><div class="meta">${esc(T(ROLE[f.role] || f.role))} · ${esc(f.state)} · <span class="mono" style="white-space:nowrap;word-break:normal">${esc(f.org_id)}</span></div></div>
+      <span class="pill ${pc}" style="white-space:nowrap">${esc(T(pt))}</span></div>
+    <ul>
+      ${f.certs.map(c => `<li>📜 <span class="mono">${esc(c.cert_no)}</span> — ${esc(T(CERT[c.status] || c.status))}, ${esc(T('valid to {d}', { d: c.valid_to }))}<br>
+        ${c.scope.map(s => `<span class="scope">${esc(T(SP[s] || s))}</span>`).join('')}</li>`).join('') || `<li>${T('No halal certificate on record')}</li>`}
+      <li>🔍 ${li ? esc(T('Last halal inspection {d}: {r}', { d: li.date, r: T(li.result === 'PASS' ? 'PASS' : 'FAIL') })) : T('Never inspected')}
+        ${f.inspection_due && f.status === 'certified' ? `<br><span class="mut">${esc(T('Next inspection due by {d}', { d: f.inspection_due }))}</span>` : ''}</li>
+    </ul></div>`;
+}
+function draw() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const sp = document.getElementById('fs').value, st = document.getElementById('fst').value;
+  const rows = DATA.facilities.filter(f =>
+    (!q || [f.name, f.state, f.org_id, ...f.certs.map(c => c.cert_no)].join(' ').toLowerCase().includes(q)) &&
+    (!sp || f.certs.some(c => c.scope.includes(sp))) && (!st || (st === 'certified') === (f.status === 'certified')));
+  document.getElementById('list').innerHTML = rows.map(card).join('') || `<div class="card mut">${T('No premises match your search.')}</div>`;
+  document.getElementById('count').textContent = T('{n} of {m} premises · status as of {d}', { n: rows.length, m: DATA.facilities.length, d: DATA.today });
+}
+function tools() {
+  const fs = document.getElementById('fs'), fst = document.getElementById('fst'), a = fs.value, b = fst.value;
+  const species = [...new Set(DATA.facilities.flatMap(f => f.certs.flatMap(c => c.scope)))];
+  fs.innerHTML = `<option value="">${T('All types')}</option>` + species.map(s => `<option value="${esc(s)}">${esc(T(SP[s] || s))}</option>`).join('');
+  fst.innerHTML = `<option value="">${T('Any status')}</option><option value="certified">${T('Halal certified')}</option><option value="other">${T('Not certified now')}</option>`;
+  fs.value = a; fst.value = b;
+}
+if (HC) {
+  document.getElementById('nav-home').href = BASE;
+  document.getElementById('nav-dir').href = BASE + 'directory/';
+  document.getElementById('nav-portal').href = HC.portal;
+  document.getElementById('nav-portal').dataset.t = 'Staff ↗';
+}
+document.querySelectorAll('.lang button').forEach(b => b.onclick = () => setLang(b.dataset.lang));
+window.onLangChange = () => { if (DATA) { tools(); draw(); } };
+applyLang();
+['q', 'fs', 'fst'].forEach(id => document.getElementById(id).addEventListener('input', draw));
+(HC ? fetch(BASE + 'data/directory.json').then(r => r.json()) : api('/api/directory'))
+  .then(d => { DATA = d; tools(); draw(); })
+  .catch(e => { document.getElementById('list').innerHTML = `<div class="card">${esc(e.message)}</div>`; });
+</script>
+</body>
+</html>

@@ -15,7 +15,47 @@ SCOPES = SPECIES + ["processing"]
 ROLES = ["slaughterhouse", "processor", "distributor", "retailer"]
 CERT_ROLES = {"slaughterhouse", "processor"}
 
+# Mass balance: usable halal meat per animal (dressed carcass, kg). Placeholder figures; the
+# authority would set these per species / breed. A lot may not claim more meat than its inputs hold.
+YIELD_KG = {"poultry": 1.6, "cattle": 220, "buffalo": 240, "goat": 16, "sheep": 20}
+
 OK, WARN, FAIL = "ok", "warn", "fail"
+
+
+def lot_meat_kg(p):
+    """Meat a lot claims: packs x net kg per pack x meat share. None for older lots that did not declare weight."""
+    try:
+        if p.get("pack_kg") in (None, "") or not p.get("units"):
+            return None
+        return round(int(p["units"]) * float(p["pack_kg"]) * float(p.get("meat_pct") or 100) / 100, 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def capacity_kg(item):
+    """Meat an item can supply to later lots (None = unknown / not limited)."""
+    if item["kind"] == "batch":
+        return round(int(item["head_count"]) * YIELD_KG.get(item["species"], 0), 1)
+    return lot_meat_kg(item)
+
+
+def remaining_kg(state, item_id):
+    cap = capacity_kg(state.items[item_id])
+    return None if cap is None else round(cap - state.used.get(item_id, 0), 1)
+
+
+def draw_inputs(state, inputs, need):
+    """Take `need` kg from the inputs in order. Returns ({input: kg}, shortfall_kg)."""
+    draw = {}
+    for i in inputs:
+        if need <= 0:
+            break
+        left = remaining_kg(state, i)
+        take = need if left is None else max(0.0, min(left, need))
+        if take:
+            draw[i] = round(take, 1)
+            need = round(need - take, 1)
+    return draw, max(0.0, need)
 
 
 class Rejected(Exception):
@@ -37,6 +77,7 @@ class State:
         self.items = {}         # batch_id / lot_id -> {...}
         self.transfers = {}     # item_id -> [transfer]
         self.recalls = {}       # item_id -> recall record
+        self.used = {}          # item_id -> kg of meat already drawn by later lots (mass balance)
         self.where = {}         # tx_id -> block index
 
 
@@ -68,7 +109,11 @@ def build_state(chain):
             elif typ == "SLAUGHTER_BATCH":
                 s.items[p["batch_id"]] = {"kind": "batch", "org_id": t["actor"], **p, **ref}
             elif typ == "PROCESS_LOT":
-                s.items[p["lot_id"]] = {"kind": "lot", "org_id": t["actor"], **p, **ref}
+                need = lot_meat_kg(p)
+                draw = draw_inputs(s, p["inputs"], need)[0] if need else {}
+                for i, kg in draw.items():
+                    s.used[i] = round(s.used.get(i, 0) + kg, 1)
+                s.items[p["lot_id"]] = {"kind": "lot", "org_id": t["actor"], **p, **ref, "draw": draw}
             elif typ == "TRANSFER":
                 s.transfers.setdefault(p["item_id"], []).append({"from": t["actor"], **p, **ref})
             elif typ == "RECALL_ITEM":
@@ -180,6 +225,29 @@ def validate_tx(state: State, tx):
                 raise Rejected(f"Input {i} is not held by {actor} (transfer it first)")
             if d(item_date(src)) > d(p["process_date"]):
                 raise Rejected(f"Input {i} is dated after the processing date")
+            if i in state.recalls:
+                raise Rejected(f"Input {i} has been recalled and cannot be used")
+        _req(p, "units", "pack_kg")
+        try:
+            units, pack_kg, pct = int(p["units"]), float(p["pack_kg"]), float(p.get("meat_pct") or 100)
+        except (TypeError, ValueError):
+            raise Rejected("Packs, pack weight and meat % must be numbers")
+        if units <= 0 or not 0 < pack_kg <= 100 or not 0 < pct <= 100:
+            raise Rejected("Packs must be positive, pack weight 0–100 kg, meat share 1–100 %")
+        need = lot_meat_kg(p)
+        _, short = draw_inputs(state, p["inputs"], need)
+        if short > 0.5:   # half a kilo of rounding slack
+            parts = []
+            for i in p["inputs"]:
+                it, left = state.items[i], remaining_kg(state, i)
+                if it["kind"] == "batch":
+                    parts.append(f"{i}: {it['head_count']:,} {it['species']} × {YIELD_KG.get(it['species'], 0):g} kg = "
+                                 f"{capacity_kg(it):,.0f} kg, {state.used.get(i, 0):,.0f} kg already used")
+                elif left is not None:
+                    parts.append(f"{i}: {left:,.0f} kg left")
+            raise Rejected(f"Mass balance: {units:,} packs × {pack_kg:g} kg × {pct:g}% meat = {need:,.0f} kg of meat, "
+                           f"but the inputs have only {need - short:,.0f} kg left ({'; '.join(parts)}). "
+                           "Fewer packs can be labelled halal from these inputs.")
     elif typ == "TRANSFER":
         _req(p, "item_id", "to", "date")
         if p["item_id"] not in state.items:
@@ -345,6 +413,13 @@ def verify_item(state, item_id, today, seen=None):
             scopes = ["processing"]
         checks += [check_cert(state, item["org_id"], day, s) for s in scopes]
         checks.append(check_audit(state, item["org_id"], day))
+        need = lot_meat_kg(item)
+        if need is not None:
+            src = ", ".join(f"{kg:,.0f} kg from {i}" for i, kg in item.get("draw", {}).items()) or "its inputs"
+            short = need - sum(item.get("draw", {}).values())
+            checks.append(_chk(FAIL if short > 0.5 else OK, "Pack count fits the meat available (mass balance)",
+                               f"{int(item['units']):,} packs × {float(item['pack_kg']):g} kg × {float(item.get('meat_pct') or 100):g}% meat "
+                               f"= {need:,.0f} kg, drawn as {src}", {"block": item["block"], "tx": item["tx"]}))
         if _worst(checks) == OK:
             checks += [check_current(state, item["org_id"], s, today) for s in scopes]
         step = "Processed & packed"
@@ -531,3 +606,21 @@ def facility_summary(state, today):
             r["standing"] = "n/a"
         rows.append(r)
     return rows
+
+
+def directory(state, today):
+    """Public list of halal-certified premises: what a consumer or buyer may see (no findings, no people)."""
+    out = []
+    for f in facility_summary(state, today):
+        if f["role"] not in CERT_ROLES:
+            continue
+        last = f["audits"][0] if f["audits"] else None
+        certs = [{"cert_no": c["cert_no"], "scope": c["scope"], "valid_to": c["valid_to"], "status": c["status"]} for c in f["certs"]]
+        status = ("certified" if f["standing"] == OK else "suspended" if any(c["status"] in ("suspended", "revoked") for c in certs)
+                  else "expired" if any(c["status"] == "expired" for c in certs) else "not_certified")
+        out.append({"org_id": f["org_id"], "name": f["name"], "role": f["role"], "state": f["state"], "status": status,
+                    "certs": certs, "last_inspection": {"date": last["date"], "result": last["result"]} if last else None,
+                    "inspection_due": f.get("audit_due"),
+                    "species": sorted({s for c in certs if c["status"] == "active" for s in c["scope"]})})
+    out.sort(key=lambda x: (x["status"] != "certified", x["name"]))
+    return out

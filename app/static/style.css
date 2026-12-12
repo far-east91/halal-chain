@@ -229,3 +229,27 @@ button.who-out{background:none;font:inherit;font-size:13px;font-weight:400;min-h
 @media(max-width:700px){.lang button{padding:6px 10px}}
 #out{scroll-margin-top:12px}
 @media(max-width:700px){#out{scroll-margin-top:118px}}
+
+/* consumer report ("Lapor") */
+.btn-report{display:block;width:100%;text-align:center;background:#fff;color:#a3261b;border:1.5px solid #e7a59e;border-radius:10px;padding:12px;font-weight:600;text-decoration:none;font-size:15px}
+.btn-report:hover{background:#fdf0ee}
+.btn-report[hidden]{display:none}
+.report form label{margin-bottom:10px}
+.report-done{background:var(--g2);border-color:#b5dfc7;color:#0a4d2f;font-weight:600}
+/* public directory */
+.dir-tools{display:grid;grid-template-columns:1fr auto auto;gap:8px}
+@media(max-width:700px){.dir-tools{grid-template-columns:1fr 1fr}.dir-tools input{grid-column:1/-1}}
+.dir-list{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr))}
+.dir-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;border-left:5px solid #9aa6a0}
+.dir-card.certified{border-left-color:var(--g)}.dir-card.suspended{border-left-color:#c0392b}.dir-card.expired,.dir-card.not_certified{border-left-color:#d68910}
+.dir-card h3{margin:0 0 2px;font-size:16px}
+.dir-card .meta{color:var(--mut);font-size:13px;margin-bottom:8px}
+.dir-card ul{list-style:none;padding:0;margin:6px 0 0;font-size:13px}
+.dir-card li{padding:3px 0;border-top:1px dashed var(--line)}
+.scope{display:inline-block;background:#eef3f0;border-radius:5px;padding:1px 6px;margin:1px 2px 1px 0;font-size:12px}
+/* mass balance */
+.meter{height:7px;border-radius:4px;background:#e6ece9;overflow:hidden;min-width:70px}
+.meter i{display:block;height:100%;background:var(--g)}
+.meter i.hi{background:#d68910}.meter i.full{background:#c0392b}
+.mb-hint{font-size:13px;border-radius:8px;padding:8px 10px;margin-top:8px;background:#f4f7f5}
+.mb-hint.bad{background:var(--r2);color:#7a1610}
