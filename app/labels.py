@@ -84,6 +84,44 @@ class Labels:
             self.db.execute("DELETE FROM scans")
             self.db.commit()
 
+    def seed_history(self, lots, days=90):
+        """Demo only: ordinary consumer scans of products on the shelf, growing over the quarter.
+        lots = [(code, process_date 'YYYY-MM-DD', featured)]."""
+        import random
+        rnd = random.Random(7)
+        today = datetime.now().date()
+        rows = []
+        for back in range(days, -1, -1):
+            day = today - timedelta(days=back)
+            fresh = [c for c, d, f in lots if 0 <= (day - datetime.fromisoformat(d).date()).days <= 12]
+            if not fresh:
+                continue
+            weekend = 1.35 if day.weekday() >= 5 else 1.0
+            n = int(rnd.gauss(14 + 34 * (days - back) / days, 4) * weekend)
+            for _ in range(max(0, n)):
+                t = datetime.combine(day, datetime.min.time()) + timedelta(minutes=rnd.randint(8 * 60, 22 * 60))
+                if t > datetime.now():
+                    continue
+                rows.append((rnd.choice(fresh), None, t.isoformat(timespec="seconds"), f"demo-dev-{rnd.randint(1, 4000)}"))
+        with self._lock:
+            self.db.executemany("INSERT INTO scans (code, serial, t, device) VALUES (?,?,?,?)", rows)
+            self.db.commit()
+        return len(rows)
+
+    def daily(self, since, codes=None):
+        """[(date, scans, phones)] since an ISO date, optionally only for some product codes."""
+        q, args = "SELECT substr(t,1,10), COUNT(*), COUNT(DISTINCT device) FROM scans WHERE t>=?", [since]
+        if codes is not None:
+            q += f" AND code IN ({','.join('?' * len(codes))})" if codes else " AND 0"
+            args += list(codes)
+        with self._lock:
+            return self.db.execute(q + " GROUP BY 1 ORDER BY 1", args).fetchall()
+
+    def by_code(self, since, until=None):
+        with self._lock:
+            return dict(self.db.execute("SELECT code, COUNT(*) FROM scans WHERE t>=? AND t<? GROUP BY code",
+                                        (since, until or "9999")).fetchall())
+
     def seed_demo(self):
         """Demo only: HC-1001 pack #7 seen on 5 phones in 3 states (a copied label), plus ordinary scans."""
         now = datetime.now()

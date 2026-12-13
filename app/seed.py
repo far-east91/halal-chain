@@ -59,6 +59,74 @@ def events(T):
         (-1, 10, "PRC-SEL-010", "PROCESS_LOT", {"lot_id": "HC-1006", "product_name": "Bebola Ayam (Chicken Balls) 500g", "inputs": ["AS-2612-002"], "process_date": D(-1), "expiry_date": D(120), "units": 2000, "pack_kg": 0.5, "meat_pct": 60}),
         (-1, 14, A, "RECALL_ITEM", {"item_id": "HC-1006", "date": D(-1), "reason": "Gelatine supplier's halal certificate was withdrawn; halal status of this lot cannot be confirmed"}),
     ]
+    return ev + history(T)
+
+
+FEATURED = ["HC-1001", "HC-1002", "HC-1003", "HC-1004", "HC-1005", "HC-1006"]   # the demo stories on the consumer page
+
+
+def history(T):
+    """90 days of routine, fictional production so the executive charts have a trend to show.
+    Deterministic (fixed random seed). Lot codes HC-0101… so the featured stories keep their codes."""
+    import random
+    rnd = random.Random(1500)
+    D = lambda n: str(T + timedelta(days=n))  # noqa: E731
+    ev, lot_no = [], [100]
+
+    def lot(day, hour, actor, inputs, name, units, pack_kg, meat_pct=None, ship=True):
+        lot_no[0] += 1
+        code = f"HC-{lot_no[0]:04d}"
+        p = {"lot_id": code, "product_name": name, "inputs": inputs, "process_date": D(day), "expiry_date": D(day + 5 if pack_kg >= 1.5 else day + 120),
+             "units": units, "pack_kg": pack_kg}
+        if meat_pct:
+            p["meat_pct"] = meat_pct
+        ev.append((day, hour, actor, "PROCESS_LOT", p))
+        if ship:
+            ev.append((day + 1, 7, actor, "TRANSFER", {"item_id": code, "to": "RTL-KUL-020", "date": D(day + 1)}))
+        return code
+
+    n_as = n_lm = n_kc = 0
+    for day in range(-90, -3):
+        wd = (T + timedelta(days=day)).weekday()
+        # Ayam Segar (poultry, Selangor): Mon/Wed/Fri/Sat, volume growing over the quarter
+        if wd in (0, 2, 4, 5):
+            n_as += 1
+            head = int(rnd.randint(1100, 1700) * (1 + (day + 90) / 160))
+            bid = f"AS-H{n_as:03d}"
+            ev.append((day, 5, "RPH-SEL-001", "SLAUGHTER_BATCH", {"batch_id": bid, "species": "poultry", "head_count": head,
+                                                                   "slaughter_date": D(day), "slaughterman_id": "SM-0001", "method": "manual"}))
+            if wd == 2:     # Wednesday batch goes to Dapur Nusantara for sausages and nuggets
+                ev.append((day, 8, "RPH-SEL-001", "TRANSFER", {"item_id": bid, "to": "PRC-SEL-010", "date": D(day), "note": "Chilled carcass"}))
+                lot(day + 1, 9, "PRC-SEL-010", [bid], "Sosej Ayam (Chicken Sausage) 1kg", int(head * 1.6 * 0.55 / 0.7), 1, 70)
+                lot(day + 1, 10, "PRC-SEL-010", [bid], "Nugget Ayam 1kg", int(head * 1.6 * 0.3 / 0.6), 1, 60)
+            else:
+                lot(day, 6, "RPH-SEL-001", [bid], "Ayam Segar Whole Chicken 1.5kg", int(head * rnd.uniform(0.85, 1.0)), 1.5)
+        # Lembu Maju (cattle + goat, Johor): Tuesdays, until it failed inspection on day -20
+        if wd == 1 and day < -20:
+            n_lm += 1
+            head = rnd.randint(7, 14)
+            bid = f"LM-H{n_lm:03d}"
+            ev.append((day, 5, "RPH-JHR-002", "SLAUGHTER_BATCH", {"batch_id": bid, "species": "cattle", "head_count": head,
+                                                                   "slaughter_date": D(day), "slaughterman_id": "SM-0002", "method": "manual"}))
+            if n_lm % 2:
+                lot(day, 6, "RPH-JHR-002", [bid], "Daging Lembu Segar 1kg", int(head * 220 * 0.8), 1)
+            else:
+                ev.append((day, 8, "RPH-JHR-002", "TRANSFER", {"item_id": bid, "to": "PRC-SEL-010", "date": D(day), "note": "Chilled carcass"}))
+                lot(day + 2, 9, "PRC-SEL-010", [bid], "Rendang Daging Nusantara 500g", int(head * 220 * 0.7 / 0.3), 0.5, 60)
+            if n_lm % 3 == 0:
+                gh = rnd.randint(20, 40)
+                gid = f"LM-G{n_lm:03d}"
+                ev.append((day, 7, "RPH-JHR-002", "SLAUGHTER_BATCH", {"batch_id": gid, "species": "goat", "head_count": gh,
+                                                                       "slaughter_date": D(day), "slaughterman_id": "SM-0002", "method": "manual"}))
+                lot(day, 9, "RPH-JHR-002", [gid], "Daging Kambing Segar 1kg", int(gh * 16 * 0.85), 1)
+        # Kilang Ayam Cepat (poultry, Melaka): kept producing although its inspection was overdue
+        if wd == 3 and day < -40 and day % 2:
+            n_kc += 1
+            head = rnd.randint(900, 1300)
+            bid = f"KC-H{n_kc:03d}"
+            ev.append((day, 5, "RPH-MLK-003", "SLAUGHTER_BATCH", {"batch_id": bid, "species": "poultry", "head_count": head,
+                                                                   "slaughter_date": D(day), "slaughterman_id": "SM-0003", "method": "machine-assisted"}))
+            lot(day, 6, "RPH-MLK-003", [bid], "Ayam Potong 1kg", int(head * 1.6 * 0.9), 1)
     return ev
 
 

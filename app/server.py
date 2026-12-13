@@ -284,7 +284,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/products":
             chain, _ = snapshot()
             st = C.build_state(chain)
-            return self.send(200, [{"code": k, "name": v["product_name"]} for k, v in st.items.items() if v["kind"] == "lot"])
+            return self.send(200, [{"code": k, "name": v["product_name"], "featured": k in S.FEATURED} for k, v in st.items.items() if v["kind"] == "lot"])
         if p == "/api/qr":
             code = (q.get("code") or [""])[0]
             base = (q.get("base") or [""])[0].rstrip("/")
@@ -373,11 +373,7 @@ class H(BaseHTTPRequestHandler):
             return self.tamper(data)
         if action == "reset":
             with LED.lock:
-                S.seed(DATA)
-            LABELS.reset()
-            LABELS.seed_demo()
-            REPORTS.reset()
-            REPORTS.seed_demo()
+                demo_reset()
             AUTH.log("demo.reset", self.user["username"], self.ip())
             return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
@@ -433,6 +429,14 @@ class H(BaseHTTPRequestHandler):
                                    "orgs": [{"org_id": o["org_id"], "name": o["name"], "role": o["role"]} for o in st.orgs.values()]})
         if what == "dashboard":
             return self.send(200, self.dashboard(chain, problems, st))
+        if what.startswith("summary"):
+            if not self.can("reports"):
+                return self.deny()
+            return self.send(200, self.exec_summary(st, parse_qs(urlparse(self.path).query)))
+        if what == "trends":       # small charts on the dashboard: network-wide, last 8 weeks
+            if not self.can("reports"):
+                return self.deny()
+            return self.send(200, self.exec_summary(st, {"days": ["56"]}, compact=True))
         if what == "reports":
             if not self.can("reports"):
                 return self.deny()
@@ -537,6 +541,148 @@ class H(BaseHTTPRequestHandler):
             "access": {"recent": last, "failed_24h": sum(r_["event"] in ("login.failed", "login.blocked") and r_["t"] >= day_ago for r_ in rows),
                        "ok_24h": sum(r_["event"] == "login.ok" and r_["t"] >= day_ago for r_ in rows)},
         }
+
+    def exec_summary(self, st, q, compact=False):
+        """Aggregates for the executive summary: production, consumer results, scans, reports, facilities.
+        Weekly buckets for periods over a month, daily otherwise. Optional org filter."""
+        today = date.today()
+        try:
+            days = max(7, min(365, int((q.get("days") or ["90"])[0])))
+        except ValueError:
+            days = 90
+        org = (q.get("org") or [""])[0]
+        producing = {o["org_id"]: o for o in st.orgs.values() if o["role"] in C.CERT_ROLES}
+        if org and org not in producing:
+            org = ""
+        start, weekly = today - timedelta(days=days - 1), days > 31
+        prev = start - timedelta(days=days)
+        b0 = (lambda d_: d_ - timedelta(days=d_.weekday())) if weekly else (lambda d_: d_)
+        keys, cur = [], b0(start)
+        while cur <= today:
+            keys.append(str(cur))
+            cur += timedelta(days=7 if weekly else 1)
+        ix = {k: i for i, k in enumerate(keys)}
+        n = len(keys)
+        bi = lambda d_: ix.get(str(b0(d_)))  # noqa: E731
+        name = lambda o: st.orgs.get(o, {}).get("name", o)  # noqa: E731
+
+        species = [sp for sp in C.SPECIES if any(v["kind"] == "batch" and v["species"] == sp for v in st.items.values())]
+        meat = {sp: [0.0] * n for sp in species}
+        heads = {sp: [0] * n for sp in species}
+        res_keys = ["ok", "warn", "fail", "recalled"]
+        results = {k: [0] * n for k in res_keys}
+        packs = [0] * n
+        k_now = {"head": 0, "meat_kg": 0.0, "packs": 0, "lots": 0, "lots_good": 0, "batches": 0}
+        k_prev = dict(k_now)
+        fac = {o: {"org_id": o, "name": producing[o]["name"], "state": producing[o]["state"], "role": producing[o]["role"],
+                   "batches": 0, "head": 0, "meat_kg": 0.0, "lots": 0, "packs": 0, "lots_good": 0, "cap": 0.0, "used": 0.0,
+                   "scans": 0, "reports": 0} for o in producing if not org or o == org}
+        maker = {}
+        for k, v in st.items.items():
+            if org and v["org_id"] != org:
+                continue
+            d_ = C.d(C.item_date(v))
+            now_, prev_ = start <= d_ <= today, prev <= d_ < start
+            f = fac.get(v["org_id"])
+            if v["kind"] == "batch":
+                cap = C.capacity_kg(v) or 0
+                for kk, on in ((k_now, now_), (k_prev, prev_)):
+                    if on:
+                        kk["head"] += int(v["head_count"]); kk["meat_kg"] += cap; kk["batches"] += 1
+                if now_:
+                    i = bi(d_)
+                    meat[v["species"]][i] += cap
+                    heads[v["species"]][i] += int(v["head_count"])
+                    if f:
+                        f["batches"] += 1; f["head"] += int(v["head_count"]); f["meat_kg"] += cap
+                        f["cap"] += cap; f["used"] += min(cap, st.used.get(k, 0))
+                continue
+            maker[k] = v["org_id"]
+            if not (now_ or prev_):
+                continue
+            r = C.verify_item(st, k, today)
+            res = "recalled" if C.recall_of(st, r) else r["status"]
+            good = res in ("ok", "warn")
+            for kk, on in ((k_now, now_), (k_prev, prev_)):
+                if on:
+                    kk["lots"] += 1; kk["lots_good"] += good; kk["packs"] += int(v.get("units") or 0)
+            if now_:
+                i = bi(d_)
+                results[res][i] += 1
+                packs[i] += int(v.get("units") or 0)
+                if f:
+                    f["lots"] += 1; f["packs"] += int(v.get("units") or 0); f["lots_good"] += good
+        codes = None if not org else [c for c, o in maker.items() if o == org]
+
+        # consumer scans (daily line, whatever the bucket size)
+        daily = {d_: (s_, p_) for d_, s_, p_ in LABELS.daily(str(prev), codes)}
+        scan_days = [str(start + timedelta(days=i)) for i in range(days)]
+        scans = [daily.get(d_, (0, 0))[0] for d_ in scan_days]
+        phones = [daily.get(d_, (0, 0))[1] for d_ in scan_days]
+        scans_prev = sum(v_[0] for d_, v_ in daily.items() if d_ < str(start))
+        scan_b = [0] * n
+        for d_, v_ in zip(scan_days, scans):
+            scan_b[bi(C.d(d_))] += v_
+        by_code = LABELS.by_code(str(start))
+        for c, cnt in by_code.items():
+            if maker.get(c) in fac:
+                fac[maker[c]]["scans"] += cnt
+        top = sorted(((c, cnt) for c, cnt in by_code.items() if codes is None or c in codes), key=lambda x: -x[1])[:8]
+
+        # consumer reports
+        rep_now = {"by_cat": {c: 0 for c in CATEGORIES}, "by_status": {s_: 0 for s_ in STATUSES}, "per": [0] * n, "total": 0}
+        rep_prev = 0
+        for d_, cat, status, code in REPORTS.summary(str(prev)):
+            if codes is not None and code not in codes:
+                continue
+            if d_ < str(start):
+                rep_prev += 1
+                continue
+            rep_now["total"] += 1
+            rep_now["by_cat"][cat] = rep_now["by_cat"].get(cat, 0) + 1
+            rep_now["by_status"][status] = rep_now["by_status"].get(status, 0) + 1
+            rep_now["per"][bi(C.d(d_))] += 1
+            if maker.get(code) in fac:
+                fac[maker[code]]["reports"] += 1
+
+        # inspections and standing
+        insp = {"pass": 0, "fail": 0, "prev": 0}
+        for o, lst in st.audits.items():
+            if org and o != org:
+                continue
+            for a in lst:
+                d_ = C.d(a["date"])
+                if start <= d_ <= today:
+                    insp["pass" if a["result"] == "PASS" else "fail"] += 1
+                elif prev <= d_ < start:
+                    insp["prev"] += 1
+        dirs = {x["org_id"]: x for x in C.directory(st, today)}
+        standing = {"certified": 0, "suspended": 0, "expired": 0, "not_certified": 0}
+        rows = []
+        for o, f in fac.items():
+            dx = dirs.get(o, {})
+            standing[dx.get("status", "not_certified")] += 1
+            li = dx.get("last_inspection") or {}
+            rows.append({**{k: f[k] for k in ("org_id", "name", "state", "role", "batches", "head", "lots", "packs", "scans", "reports")},
+                         "meat_kg": round(f["meat_kg"]), "status": dx.get("status"),
+                         "verified_pct": round(100 * f["lots_good"] / f["lots"]) if f["lots"] else None,
+                         "utilisation_pct": round(100 * f["used"] / f["cap"]) if f["cap"] else None,
+                         "last_inspection": li.get("date"), "last_result": li.get("result"), "inspection_due": dx.get("inspection_due")})
+        rows.sort(key=lambda r_: -(r_["packs"] or 0))
+        kpi = {"now": {**k_now, "meat_kg": round(k_now["meat_kg"]), "scans": sum(scans), "reports": rep_now["total"],
+                       "inspections": insp["pass"] + insp["fail"]},
+               "prev": {**k_prev, "meat_kg": round(k_prev["meat_kg"]), "scans": scans_prev, "reports": rep_prev, "inspections": insp["prev"]}}
+        first = min((C.d(C.item_date(v)) for v in st.items.values() if not org or v["org_id"] == org), default=today)
+        out = {"today": str(today), "days": days, "org": org, "prev_complete": first <= prev, "start": str(start), "bucket": "week" if weekly else "day", "buckets": keys,
+               "species": species, "meat_kg": {k: [round(x) for x in v] for k, v in meat.items()}, "head": heads,
+               "results": results, "packs": packs, "scan_days": scan_days, "scans": scans, "phones": phones, "scans_per_bucket": scan_b,
+               "kpi": kpi, "orgs": [{"org_id": o, "name": producing[o]["name"]} for o in producing]}
+        if compact:
+            return out
+        out.update({"top_products": [{"code": c, "name": st.items.get(c, {}).get("product_name") or c, "maker": name(maker.get(c, "")),
+                                      "scans": cnt} for c, cnt in top],
+                    "reports": {**rep_now, "categories": CATEGORIES}, "inspections": insp, "standing": standing, "facilities": rows})
+        return out
 
     def label_check(self, r, code, q):
         """Log this scan and, for a per-pack label (?s=serial&k=code), say whether it looks genuine or copied."""
@@ -712,6 +858,19 @@ Each label has its own serial and security code. <button onclick="print()">Print
         self.send(200, {"ok": True, "changed": changed})
 
 
+def demo_reset():
+    """Fresh demo ledger plus a quarter of fictional scans and consumer reports."""
+    chain = S.seed(DATA)
+    st = C.build_state(chain)
+    lots = [(k, C.item_date(v), k in S.FEATURED) for k, v in st.items.items() if v["kind"] == "lot"]
+    LABELS.reset()
+    LABELS.seed_history(lots)
+    LABELS.seed_demo()
+    REPORTS.reset()
+    REPORTS.seed_history(lots)
+    REPORTS.seed_demo()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8090)
@@ -723,11 +882,7 @@ def main():
     LABELS = Labels(DATA)
     REPORTS = Reports(DATA)
     if not os.path.exists(LED.file):
-        S.seed(DATA)
-        LABELS.reset()
-        LABELS.seed_demo()
-        REPORTS.reset()
-        REPORTS.seed_demo()
+        demo_reset()
         print("Seeded demo network")
     if not AUTH.enabled:
         print("WARNING: no staff accounts (HC_PASS not set) — staff portal is open to anyone who can reach this port")

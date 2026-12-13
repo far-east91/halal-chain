@@ -249,7 +249,7 @@ function renderChips() {
   document.querySelectorAll('.chip[data-c]').forEach(c => c.onclick = () => verify(c.dataset.c));
   document.querySelectorAll('.chip[data-href]').forEach(c => c.onclick = () => { const x = parseTarget(new URL(c.dataset.href, location.origin).href); verify(x.code, x, true); });
 }
-api('/api/products').then(list => { products = list; renderChips(); });
+api('/api/products').then(list => { products = list.some(p => p.featured) ? list.filter(p => p.featured) : list; renderChips(); });
 if (!HC) api('/api/demo-labels').then(list => { demoLabels = list; renderChips(); }).catch(() => {});
 
 // ---- camera QR scanner (native BarcodeDetector where available, jsQR otherwise)

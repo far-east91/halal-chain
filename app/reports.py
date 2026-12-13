@@ -119,6 +119,43 @@ class Reports:
         for f in os.listdir(self.dir):
             os.remove(os.path.join(self.dir, f))
 
+    def seed_history(self, lots, days=90):
+        """Demo only: a quarter of consumer reports, mostly closed after an officer checked them."""
+        import random
+        rnd = random.Random(11)
+        shops = ["Pasar Tani Bangi", "Mydin Seksyen 7", "Kedai Runcit Pak Mat", "Pasaraya Segar Kajang", "Gerai Daging Pasar Payang",
+                 "Kedai Ayam Ah Seng", "Pasar Malam Taman Melawati", "Econsave Klang", "Pasar Borong Selayang", "Kedai Frozen Mart"]
+        towns = ["Bangi, Selangor", "Shah Alam, Selangor", "Kajang, Selangor", "Kuala Lumpur", "Klang, Selangor", "Kluang, Johor",
+                 "Melaka Tengah, Melaka", "Seremban, N. Sembilan"]
+        cats = ["fake_label"] * 3 + ["not_found"] * 3 + ["doubt"] * 3 + ["tampered"] * 2 + ["expired"] * 2 + ["other"]
+        notes = {"fake_label": "Visited shop; labels genuine, shopper had scanned the same pack twice.",
+                 "not_found": "Code mistyped by shopper (O for 0). Product is on the ledger.",
+                 "doubt": "Explained the verification result to the shopper; product compliant.",
+                 "tampered": "Shop removed damaged packs from sale.",
+                 "expired": "Referred to KPDN (expiry / storage) — not a halal matter.",
+                 "other": "No action needed."}
+        now = datetime.now()
+        for back in sorted(rnd.sample(range(3, days), 26), reverse=True):
+            code, made, _ = rnd.choice([x for x in lots if x[1] <= (now - timedelta(days=back)).date().isoformat()] or lots)
+            cat = rnd.choice(cats)
+            when = (now - timedelta(days=back, hours=rnd.randint(0, 10))).isoformat(timespec="seconds")
+            rid = self.add({"code": code, "category": cat, "verdict": "VERIFIED", "shop": rnd.choice(shops) + " (demo)",
+                            "location": rnd.choice(towns), "message": "", "device": f"demo-r{back}"}, when=when, demo=True)
+            if back > 10 or rnd.random() < 0.4:
+                status = "closed" if back > 14 else "investigating"
+                with self._lock:
+                    self.db.execute("UPDATE reports SET status=?, note=?, handled_by=?, handled_t=? WHERE id=?",
+                                    (status, notes[cat] if status == "closed" else "Officer assigned.", "officer.demo",
+                                     (now - timedelta(days=max(0, back - 2))).isoformat(timespec="seconds"), rid))
+                    self.db.commit()
+
+    def summary(self, since, until=None):
+        """Counts by category, status and day for reports received in [since, until)."""
+        with self._lock:
+            rows = self.db.execute("SELECT substr(t,1,10), category, status, code FROM reports WHERE t>=? AND t<?",
+                                   (since, until or "9999")).fetchall()
+        return [tuple(r) for r in rows]
+
     def seed_demo(self):
         now = datetime.now()
         at = lambda h: (now - timedelta(hours=h)).isoformat(timespec="seconds")   # noqa: E731

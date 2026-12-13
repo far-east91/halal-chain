@@ -11,7 +11,7 @@
   <img src="/static/logo.svg" width="30" height="30" alt="">
   <div style="white-space:nowrap"><b>HalalChain</b> <small>Staff portal</small></div>
   <nav id="nav">
-    <a href="#dashboard">Dashboard</a><a href="#authority">Authority</a><a href="#slaughter" title="Slaughterhouse (RPH)">Slaughter</a>
+    <a href="#dashboard">Dashboard</a><a href="#summary">Summary</a><a href="#authority">Authority</a><a href="#slaughter" title="Slaughterhouse (RPH)">Slaughter</a>
     <a href="#process">Processing</a><a href="#reports">Reports</a><a href="#ledger">Ledger</a><a href="#users">Users</a><a href="/" target="_blank" title="Public consumer page">Public ↗</a>
   </nav>
   <div class="who" id="who"></div>
@@ -20,6 +20,7 @@
 <footer>Proof of concept: one validator node, and the node holds every organisation's signing key (simulated wallets).</footer>
 <script src="/static/common.js"></script>
 <script src="/static/diagram.js"></script>
+<script src="/static/charts.js"></script>
 <script>
 let S = null;
 const main = document.getElementById('main');
@@ -28,10 +29,11 @@ const orgName = id => (S.facilities.find(f => f.org_id === id) || {}).name || (S
 const opts = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const orgsBy = roles => S.facilities.filter(f => roles.includes(f.role)).map(f => [f.org_id, `${f.name} (${f.org_id})`]);
 
-let D = null, ME = null, U = null, R = null;
+let D = null, ME = null, U = null, R = null, SUM = null, TR = null;
 const isAdmin = () => ME.role === 'admin';
 function tabsFor(me) {     // which screens each role can use (the server enforces the same rules)
   const t = ['dashboard'];
+  if (['admin', 'authority', 'viewer'].includes(me.role)) t.push('summary');
   if (me.role === 'admin' || me.role === 'authority') t.push('authority');
   if (me.role === 'admin' || (me.role === 'facility' && me.org_role === 'slaughterhouse')) t.push('slaughter');
   if (me.role === 'admin' || (me.role === 'facility' && ['slaughterhouse', 'processor'].includes(me.org_role))) t.push('process');
@@ -45,14 +47,17 @@ async function route() {
   const allowed = tabsFor(ME);
   let tab = (location.hash || '#dashboard').slice(1);
   if (!allowed.includes(tab)) tab = 'dashboard';
-  [S, D, U, R] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null,
-    tab === 'users' ? api('/api/portal/users') : null, tab === 'reports' ? api('/api/portal/reports') : null]);
+  [S, D, U, R, SUM, TR] = await Promise.all([api('/api/portal/state'), tab === 'dashboard' ? api('/api/portal/dashboard') : null,
+    tab === 'users' ? api('/api/portal/users') : null, tab === 'reports' ? api('/api/portal/reports') : null,
+    tab === 'summary' ? api(`/api/portal/summary?days=${SUMQ.days}&org=${encodeURIComponent(SUMQ.org)}`) : null,
+    tab === 'dashboard' && allowed.includes('summary') ? api('/api/portal/trends') : null]);
+  CH.hideTip();
   document.querySelectorAll('#nav a').forEach(a => {
     const h = a.getAttribute('href');
     a.classList.toggle('on', h === '#' + tab);
     if (h.startsWith('#')) a.hidden = !allowed.includes(h.slice(1));
   });
-  main.innerHTML = integrityBanner() + ({ dashboard, authority, slaughter, process, reports, ledger, users }[tab])();
+  main.innerHTML = integrityBanner() + ({ dashboard, summary, authority, slaughter, process, reports, ledger, users }[tab])();
   (bind[tab] || (() => {}))();
   labelCells();
 }
@@ -97,6 +102,12 @@ function dashboard() {
     ${tile(k.integrity_ok ? 'ok' : 'fail', '🔗', 'Ledger', `${k.height}<small> blocks</small>`,
       k.integrity_ok ? `✓ intact · last record ${ago(k.last_block)}` : '✗ TAMPERING DETECTED', 'ledger')}
   </div>
+  ${TR ? `<div class="card-h" style="margin:0 0 8px"><h2 style="margin:0">Trends · last 8 weeks</h2><a href="#summary" class="small">Executive summary →</a></div>
+  <div class="trend-row">
+    ${chartCard('tr-meat', 'Halal meat produced', 'tonnes per week, by species')}
+    ${chartCard('tr-res', 'Product lots by consumer result', 'lots made per week')}
+    ${chartCard('tr-scan', 'Consumer scans', 'scans per day')}
+  </div>` : ''}
   <div class="dash-2">
     <div class="card" id="alerts"><div class="card-h"><h2>Needs attention</h2><span class="mut small">${D.alerts.length || 'nothing'} open</span></div>
       ${D.alerts.length ? `<ul class="alerts">${D.alerts.map(a => `<li class="al-${a.level}"><span class="al-ic">${a.level === 'fail' ? '✗' : '!'}</span>
@@ -107,9 +118,10 @@ function dashboard() {
       <div class="vbar" role="img" aria-label="${k.lots_ok} verified, ${k.lots_warn} verified with note, ${k.lots_fail} not verified, ${k.lots_recalled} recalled">${seg(k.lots_ok, 'ok')}${seg(k.lots_warn, 'warn')}${seg(k.lots_fail, 'fail')}${seg(k.lots_recalled, 'recalled')}</div>
       <div class="vlegend">${['ok', 'warn', 'fail', 'recalled'].map(lv => `<span><i class="s-${lv}"></i>${LV[lv][1]} <b>${k['lots_' + lv]}</b></span>`).join('')}</div>
       <table class="lots nostack"><tr><th>Code</th><th>Product</th><th>Made</th><th>Result</th></tr>
-      ${D.lots.map(l => `<tr><td class="mono nowrap"><a href="/v/${encodeURIComponent(l.code)}" target="_blank">${esc(l.code)}</a></td>
+      ${D.lots.slice(0, 10).map(l => `<tr><td class="mono nowrap"><a href="/v/${encodeURIComponent(l.code)}" target="_blank">${esc(l.code)}</a></td>
         <td>${esc(l.name)}<div class="small mut">${esc(l.maker)} → ${esc(l.holder)}</div>${l.recall ? `<div class="small" style="color:var(--r)">⛔ ${esc(l.recall)}</div>` : ''}</td><td class="small nowrap">${l.date}</td>
-        <td><span class="pill p-${l.status}">${LV[l.status][0]} ${LV[l.status][1]}</span></td></tr>`).join('')}</table></div>
+        <td><span class="pill p-${l.status}">${LV[l.status][0]} ${LV[l.status][1]}</span></td></tr>`).join('')}</table>
+      ${D.lots.length > 10 ? `<div class="small mut" style="margin-top:6px">Showing the 10 most recent of ${D.lots.length} lots.${TR ? ' <a href="#summary">See the executive summary →</a>' : ''}</div>` : ''}</div>
   </div>
   ${facilitiesCard()}
   <div class="dash-2">
@@ -238,7 +250,7 @@ function slaughter() {
   actS = list.find(x => x[0] === actS) ? actS : list[0][0];
   const sm = S.slaughtermen.filter(s => s.org_id === actS).map(s => [s.slaughterman_id, `${s.name} (${s.slaughterman_id}, to ${s.valid_to})`]);
   const f = S.facilities.find(x => x.org_id === actS);
-  const held = S.items.filter(i => i.holder === actS);
+  const held = recentHeld(actS);
   return `<div class="card row"><label style="flex:1">Acting as (signing key)<select id="actS">${opts(list, actS)}</select></label>
     <div>${pill(f.standing)}</div></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
@@ -264,6 +276,11 @@ function transferForm(actor, held) {
     <label style="margin-top:8px">Note<input name="note" placeholder="Truck / DO number"></label>
     <p><button ${held.length ? '' : 'disabled'}>Sign &amp; transfer</button></p></form>`;
 }
+// Items an org holds, newest first, limited to the last 30 days (older stock is still on the ledger)
+function recentHeld(org) {
+  const since = new Date(Date.parse(today()) - 30 * 864e5).toISOString().slice(0, 10);
+  return S.items.filter(i => i.holder === org && i.date >= since).sort((a, b) => b.date.localeCompare(a.date));
+}
 const kg = n => `${Math.round(n).toLocaleString()} kg`;
 function meter(i) {
   if (i.capacity_kg == null) return '<span class="small mut">not declared</span>';
@@ -271,7 +288,7 @@ function meter(i) {
   return `<div class="small">${kg(i.left_kg)} of ${kg(i.capacity_kg)}</div><div class="meter" title="${Math.round(pct)}% used"><i class="${pct >= 99 ? 'full' : pct >= 85 ? 'hi' : ''}" style="width:${pct}%"></i></div>`;
 }
 function heldTable(held) {
-  return `<div class="card"><h2>Items you hold (${held.length})</h2><div class="scroll"><table><tr><th>ID</th><th>Type</th><th>Date</th><th>Meat left (mass balance)</th><th>Block</th><th></th></tr>
+  return `<div class="card"><h2>Items you hold (${held.length}, last 30 days)</h2><div class="scroll"><table><tr><th>ID</th><th>Type</th><th>Date</th><th>Meat left (mass balance)</th><th>Block</th><th></th></tr>
     ${held.map(i => `<tr><td class="mono">${esc(i.id)}</td><td>${i.kind === 'batch' ? 'Slaughter batch · ' + esc(i.species) : esc(i.product_name)}</td><td>${i.date}</td>
     <td>${meter(i)}</td><td>#${i.block}</td>
     <td><a href="/v/${encodeURIComponent(i.id)}" target="_blank">check ↗</a></td></tr>`).join('')}</table></div></div>`;
@@ -283,8 +300,8 @@ function process() {
   const list = orgsBy(['processor', 'slaughterhouse']).filter(([id]) => isAdmin() || id === ME.org_id);
   actP = list.find(x => x[0] === actP) ? actP : (list.find(x => x[0].startsWith('PRC')) || list[0])[0];
   const f = S.facilities.find(x => x.org_id === actP);
-  const held = S.items.filter(i => i.holder === actP);
-  const inputs = held.map(i => `<label style="display:flex;gap:6px;color:var(--ink)"><input type="checkbox" name="inputs" value="${esc(i.id)}" style="width:auto">
+  const held = recentHeld(actP);
+  const inputs = held.filter(i => i.left_kg == null || i.left_kg > 0.5).map(i => `<label style="display:flex;gap:6px;color:var(--ink)"><input type="checkbox" name="inputs" value="${esc(i.id)}" style="width:auto">
      <span class="nowrap">${esc(i.id)}</span> <span class="mut">— ${i.kind === 'batch' ? esc(i.species) + ' batch' : esc(i.product_name)}, ${i.date}</span></label>`).join('') || '<p class="mut">You hold no batches. Transfer one to this facility first.</p>';
   return `<div class="card row"><label style="flex:1">Acting as (signing key)<select id="actP">${opts(list, actP)}</select></label><div>${pill(f.standing)}</div></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))">
@@ -332,6 +349,159 @@ function packLabelsForm(lots) {
 
 // ---------------------------------------------------------------- users (admin)
 const ROLE_HELP = { admin: 'everything, including user accounts', authority: 'certificates, inspections, slaughtermen, recalls', facility: "only its own organisation's batches, lots, hand-overs and recalls", viewer: 'read-only (dashboard and ledger)' };
+// ---------------------------------------------------------------- executive summary & trend charts
+let SUMQ = { days: 90, org: '' };
+const SPC = { poultry: '#257de0', cattle: '#f47230', goat: '#00b894', buffalo: '#f2a600', sheep: '#ee7fac' };   // colour follows the species
+const RES = [['ok', '✓ Verified', '#0aac23'], ['warn', '! Verified with note', '#fbb315'], ['fail', '✗ Not verified', '#dc3c3d'], ['recalled', '⛔ Recalled', '#f18a59']];
+const RST_C = { closed: ['✓ Closed', '#0aac23', '#fff'], investigating: ['! Investigating', '#fbb315', '#0b0b0b'], new: ['● New', '#dc3c3d', '#fff'] };
+const STAND = [['certified', '✓ Certified', '#0aac23', '#fff'], ['expired', '! Certificate expired', '#fbb315', '#0b0b0b'], ['suspended', '✗ Suspended', '#dc3c3d', '#fff'], ['not_certified', 'Not certified', '#f18a59', '#fff']];
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const dfmt = (s, o) => new Date(s + 'T00:00:00').toLocaleDateString('en-MY', o);
+const shortD = s => dfmt(s, { day: 'numeric', month: 'short' });
+const longD = week => s => week ? 'Week of ' + dfmt(s, { day: 'numeric', month: 'short', year: 'numeric' }) : dfmt(s, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const tonnes = v => (v / 1000).toLocaleString('en-MY', { maximumFractionDigits: v < 10000 ? 1 : 0 }) + ' t';
+const tTick = v => (v / 1000).toLocaleString('en-MY', { maximumFractionDigits: 1 }) + ' t';
+const sumOf = a => a.reduce((x, y) => x + y, 0);
+const CHARTS = {};
+function chartCard(id, title, sub) {
+  return `<div class="card ch-card"><div class="card-h"><div><h2>${esc(title)}</h2>${sub ? `<div class="small mut">${esc(sub)}</div>` : ''}</div>
+    <button type="button" class="ch-tg" data-tg="${id}" aria-pressed="false">Table</button></div><div class="ch-body" id="${id}"></div></div>`;
+}
+// register a chart: draw() renders the chart, table() returns [head, rows] for its table twin
+function chart(id, draw, table) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  CHARTS[id] = { draw: () => draw(box), table: () => CH.table(box, ...table()), mode: 'chart' };
+  CHARTS[id].draw();
+}
+function bindChartToggles() {
+  main.querySelectorAll('[data-tg]').forEach(b => b.onclick = () => {
+    const c = CHARTS[b.dataset.tg]; if (!c) return;
+    c.mode = c.mode === 'chart' ? 'table' : 'chart';
+    b.textContent = c.mode === 'chart' ? 'Table' : 'Chart'; b.setAttribute('aria-pressed', c.mode === 'table');
+    c[c.mode === 'chart' ? 'draw' : 'table']();
+  });
+}
+function speciesSeries(X) { return X.species.map(sp => ({ name: cap(sp), color: SPC[sp] || '#666', values: X.meat_kg[sp] })); }
+function resultSeries(X) { return RES.map(([k, n, c]) => ({ name: n, color: c, values: X.results[k] })); }
+function drawTrendCharts(X, pre) {
+  const week = X.bucket === 'week', L = longD(week);
+  chart(pre + 'meat', box => CH.columns(box, { labels: X.buckets, series: speciesSeries(X), fmt: tonnes, tickFmt: tTick, short: shortD, long: L, title: 'Halal meat produced' }),
+    () => [[week ? 'Week of' : 'Date', ...X.species.map(cap), 'Total (kg)'], X.buckets.map((b, i) => [b, ...X.species.map(sp => CH.full(X.meat_kg[sp][i])), CH.full(sumOf(X.species.map(sp => X.meat_kg[sp][i])))])]);
+  chart(pre + 'res', box => CH.columns(box, { labels: X.buckets, series: resultSeries(X), short: shortD, long: L, fmt: v => CH.full(v) + (v === 1 ? ' lot' : ' lots'), title: 'Lots by consumer result' }),
+    () => [[week ? 'Week of' : 'Date', ...RES.map(r => r[1])], X.buckets.map((b, i) => [b, ...RES.map(([k]) => X.results[k][i])])]);
+  chart(pre + 'scan', box => CH.line(box, { labels: X.scan_days, values: X.scans, name: 'scans', color: '#257de0', short: shortD, long: longD(false), partialLast: true, title: 'Consumer scans per day',
+    extra: i => [{ value: CH.full(X.phones[i]), label: 'different phones' }] }),
+    () => [['Date', 'Scans', 'Different phones'], X.scan_days.map((d, i) => [d, X.scans[i], X.phones[i]])]);
+}
+function delta(now, prev, upGood = true, pts = false) {
+  if (!SUM.prev_complete || prev == null || (!pts && !prev)) return `<span class="dl flat">no earlier data to compare</span>`;
+  const ch = pts ? now - prev : 100 * (now - prev) / prev;
+  if (Math.abs(ch) < 0.5) return `<span class="dl flat">● no change</span> <span class="small mut">vs previous ${SUM.days} days</span>`;
+  const good = (ch > 0) === upGood;
+  return `<span class="dl ${good ? 'good' : 'bad'}">${ch > 0 ? '▲' : '▼'} ${Math.abs(ch).toFixed(Math.abs(ch) < 10 ? 1 : 0)}${pts ? ' pts' : '%'}</span> <span class="small mut">vs previous ${SUM.days} days</span>`;
+}
+function keyPoints(X) {
+  const k = X.kpi.now, p = X.kpi.prev, out = [], pct = (a, b) => b ? Math.round(100 * (a - b) / b) : null;
+  const mc = X.prev_complete ? pct(k.meat_kg, p.meat_kg) : null;
+  out.push(`<b>${tonnes(k.meat_kg)}</b> of halal meat from <b>${CH.full(k.head)}</b> animals in ${k.batches} slaughter batches${mc != null ? ` (${mc >= 0 ? 'up' : 'down'} ${Math.abs(mc)}% on the previous period)` : ''}.`);
+  const bad = X.facilities.filter(f => f.verified_pct != null && f.verified_pct < 100);
+  if (k.lots) out.push(`<b>${Math.round(100 * k.lots_good / k.lots)}%</b> of ${k.lots} product lots verify as halal for consumers.${bad.length ? ' Lots that did not: ' + bad.map(f => `${esc(f.name)} (${100 - f.verified_pct}% of its lots)`).join(', ') + '.' : ''}`);
+  const susp = X.facilities.filter(f => f.status && f.status !== 'certified');
+  if (susp.length) out.push(`${susp.map(f => `<b>${esc(f.name)}</b> — ${f.status === 'suspended' ? 'certificate suspended' : f.status === 'expired' ? 'certificate expired' : 'not certified'}`).join('; ')}. These premises may not produce halal products today.`);
+  const s7 = sumOf(X.scans.slice(-8, -1)), s7p = sumOf(X.scans.slice(-15, -8));
+  if (s7p) out.push(`Consumers scanned <b>${CH.full(k.scans)}</b> times in the period; the last 7 days were ${s7 >= s7p ? 'up' : 'down'} <b>${Math.abs(Math.round(100 * (s7 - s7p) / s7p))}%</b> on the week before.`);
+  if (X.reports.total) {
+    const top = Object.entries(X.reports.by_cat).sort((a, b) => b[1] - a[1])[0];
+    out.push(`<b>${X.reports.total}</b> consumer reports; most common: ${esc(X.reports.categories[top[0]].toLowerCase())} (${top[1]}). ${X.reports.by_status.new} new and ${X.reports.by_status.investigating} under investigation.`);
+  }
+  return out;
+}
+function summary() {
+  const X = SUM, k = X.kpi.now, p = X.kpi.prev, week = X.bucket === 'week';
+  const per = `${dfmt(X.start, { day: 'numeric', month: 'short' })} – ${dfmt(X.today, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const orgName_ = X.org ? (X.orgs.find(o => o.org_id === X.org) || {}).name : 'All facilities';
+  const vp = k.lots ? 100 * k.lots_good / k.lots : 0, vpp = p.lots ? 100 * p.lots_good / p.lots : null;
+  const headB = X.buckets.map((_, i) => sumOf(X.species.map(sp => X.head[sp][i])));
+  const meatB = X.buckets.map((_, i) => sumOf(X.species.map(sp => X.meat_kg[sp][i])));
+  const tile = (label, value, d, sp) => `<div class="tile"><div class="tlab">${label}</div><div class="tv">${value}</div><div>${d}</div>${CH.spark(sp)}</div>`;
+  return `<div class="dash-head"><div><h1>Executive summary</h1><div class="mut small">${esc(orgName_)} · last ${X.days} days (${per}) · ${week ? 'weekly' : 'daily'} figures</div></div></div>
+  <div class="sum-filters">
+    <label>Period<select id="sf-days">${opts([[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [180, 'Last 180 days'], [365, 'Last 12 months']].map(([v, t]) => [String(v), t]), String(X.days))}</select></label>
+    <label>Facility<select id="sf-org">${opts([['', 'All facilities'], ...X.orgs.map(o => [o.org_id, o.name])], X.org)}</select></label>
+    <button type="button" class="sec" id="sf-csv">⬇ Download CSV</button>
+    <button type="button" class="sec" id="sf-print">🖨 Print / save PDF</button>
+  </div>
+  <div class="sum-top">
+    <div class="hero"><div class="tlab">Product lots verified halal</div><div class="hv">${k.lots ? Math.round(vp) + '%' : '—'}</div>
+      <div class="small">${k.lots_good} of ${k.lots} lots made in the period</div><div style="margin-top:6px">${delta(vp, vpp, true, true)}</div></div>
+    <div class="tiles">
+      ${tile('Animals slaughtered', CH.compact(k.head), delta(k.head, p.head), headB)}
+      ${tile('Halal meat produced', tonnes(k.meat_kg), delta(k.meat_kg, p.meat_kg), meatB)}
+      ${tile('Packs labelled', CH.compact(k.packs), delta(k.packs, p.packs), X.packs)}
+      ${tile('Consumer scans', CH.compact(k.scans), delta(k.scans, p.scans), X.scans_per_bucket)}
+      ${tile('Consumer reports', CH.full(k.reports), delta(k.reports, p.reports, false), X.reports.per)}
+    </div>
+  </div>
+  <div class="card"><h2>Key points</h2><ul class="keypts">${keyPoints(X).map(t => `<li>${t}</li>`).join('')}</ul></div>
+  <div class="sum-2">
+    ${chartCard('sm-meat', 'Halal meat produced', `${week ? 'tonnes per week' : 'tonnes per day'}, by species (head count × usable kg per animal)`)}
+    ${chartCard('sm-res', 'Product lots by consumer result', `what a shopper sees when scanning lots made each ${week ? 'week' : 'day'}`)}
+    ${chartCard('sm-scan', 'Consumer scans per day', 'every QR check of a product; today is still in progress (hollow dot)')}
+    ${chartCard('sm-top', 'Most-scanned products', 'scans in the period')}
+    ${chartCard('sm-rep', 'Consumer reports', 'by type, and where they are in follow-up')}
+    ${chartCard('sm-comp', 'Compliance', 'premises standing today and inspections in the period')}
+  </div>
+  <div class="card"><div class="card-h"><h2>Facilities</h2><span class="small mut">in the period · sorted by packs labelled</span></div>
+    <div class="scroll"><table class="fac-t"><tr><th>Facility</th><th>Status today</th><th>Animals</th><th>Meat</th><th>Lots</th><th>Packs</th><th>Lots verified</th><th>Batch meat used</th><th>Scans</th><th>Reports</th><th>Last inspection</th></tr>
+    ${X.facilities.map(f => {
+      const st = STAND.find(s_ => s_[0] === f.status) || STAND[3];
+      const m = (v, warnAt) => v == null ? '<span class="mut">—</span>' : `<span class="meter"><i class="${v < warnAt ? 'full' : ''}" style="width:${v}%"></i></span>${v}%`;
+      return `<tr><td><b>${esc(f.name)}</b><div class="small mut">${esc(cap(f.role))} · ${esc(f.state)}</div></td>
+        <td><span class="pill ${f.status === 'certified' ? 'p-ok' : f.status === 'suspended' ? 'p-fail' : 'p-warn'}">${esc(st[1])}</span></td>
+        <td class="num">${f.head ? CH.full(f.head) : '—'}</td><td class="num nowrap">${f.meat_kg ? tonnes(f.meat_kg) : '—'}</td><td class="num">${f.lots}</td><td class="num">${CH.full(f.packs)}</td>
+        <td class="nowrap">${m(f.verified_pct, 95)}</td><td class="nowrap">${m(f.utilisation_pct, 0)}</td><td class="num">${CH.full(f.scans)}</td><td class="num">${f.reports}</td>
+        <td class="nowrap">${f.last_inspection ? `${esc(f.last_inspection)} <span class="pill ${f.last_result === 'PASS' ? 'p-ok' : 'p-fail'}">${f.last_result === 'PASS' ? '✓' : '✗'} ${esc(f.last_result)}</span>` : '—'}</td></tr>`;
+    }).join('')}</table></div>
+    <p class="small mut" style="margin:8px 0 0">“Batch meat used” is how much of the slaughter batches' meat later lots have drawn (mass balance). “Lots verified” counts verified and verified-with-note lots.</p></div>`;
+}
+function drawSummary() {
+  const X = SUM;
+  drawTrendCharts(X, 'sm-');
+  chart('sm-top', box => CH.hbars(box, { rows: X.top_products.map(t => ({ label: t.code, sub: `${t.name} · ${t.maker}`, value: t.scans })), color: '#257de0', name: 'scans' }),
+    () => [['Product', 'Name', 'Maker', 'Scans'], X.top_products.map(t => [t.code, t.name, t.maker, t.scans])]);
+  chart('sm-rep', box => {
+    const a = document.createElement('div'), b = document.createElement('div'); b.style.marginTop = '14px';
+    box.replaceChildren(a, b);
+    CH.hbars(a, { rows: Object.entries(X.reports.by_cat).filter(([, v]) => v).sort((x, y) => y[1] - x[1]).map(([c, v]) => ({ label: X.reports.categories[c], value: v })), color: '#257de0', name: 'reports' });
+    CH.segbar(b, { parts: Object.entries(RST_C).map(([s_, [n, c, ink]]) => ({ name: n, value: X.reports.by_status[s_] || 0, color: c, ink })) });
+  }, () => [['Type / status', 'Reports'], [...Object.entries(X.reports.by_cat).map(([c, v]) => [X.reports.categories[c], v]),
+    ...Object.entries(RST_C).map(([s_, [n]]) => [n, X.reports.by_status[s_] || 0])]]);
+  chart('sm-comp', box => {
+    const a = document.createElement('div'), b = document.createElement('div');
+    box.replaceChildren(a, b);
+    CH.segbar(a, { parts: STAND.map(([s_, n, c, ink]) => ({ name: n, value: X.standing[s_] || 0, color: c, ink })) });
+    const i = X.inspections, tot = i.pass + i.fail;
+    b.innerHTML = `<div class="grid small" style="margin-top:12px">
+      <div><span class="mut">Inspections in period</span><br><b style="font-size:22px">${tot}</b></div>
+      <div><span class="mut">Passed</span><br><b style="font-size:22px">${i.pass}</b> <span class="pill p-ok">✓ PASS</span></div>
+      <div><span class="mut">Failed</span><br><b style="font-size:22px">${i.fail}</b> ${i.fail ? '<span class="pill p-fail">✗ FAIL</span>' : ''}</div>
+      <div><span class="mut">Pass rate</span><br><b style="font-size:22px">${tot ? Math.round(100 * i.pass / tot) + '%' : '—'}</b></div></div>`;
+  }, () => [['Measure', 'Count'], [...STAND.map(([s_, n]) => [n, X.standing[s_] || 0]), ['Inspections passed', X.inspections.pass], ['Inspections failed', X.inspections.fail]]]);
+  bindChartToggles();
+}
+function summaryCsv() {
+  const X = SUM, q = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
+  const lines = [[`HalalChain executive summary`, `last ${X.days} days to ${X.today}`, X.org || 'all facilities'], [],
+    [X.bucket === 'week' ? 'week_of' : 'date', ...X.species.map(sp => `meat_kg_${sp}`), ...X.species.map(sp => `head_${sp}`), ...RES.map(r => `lots_${r[0]}`), 'packs', 'scans', 'reports']];
+  X.buckets.forEach((b, i) => lines.push([b, ...X.species.map(sp => X.meat_kg[sp][i]), ...X.species.map(sp => X.head[sp][i]), ...RES.map(([k]) => X.results[k][i]), X.packs[i], X.scans_per_bucket[i], X.reports.per[i]]));
+  lines.push([], ['facility', 'org_id', 'state', 'status', 'animals', 'meat_kg', 'lots', 'packs', 'lots_verified_pct', 'batch_meat_used_pct', 'scans', 'reports', 'last_inspection', 'last_result']);
+  X.facilities.forEach(f => lines.push([f.name, f.org_id, f.state, f.status, f.head, f.meat_kg, f.lots, f.packs, f.verified_pct ?? '', f.utilisation_pct ?? '', f.scans, f.reports, f.last_inspection || '', f.last_result || '']));
+  const blob = new Blob([lines.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `halalchain-summary-${X.today}-${X.days}d.csv` });
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 // ---------------------------------------------------------------- consumer reports
 const RST = { new: ['p-fail', 'New'], investigating: ['p-warn', 'Investigating'], closed: ['p-ok', 'Closed'] };
 function reports() {
@@ -448,7 +618,17 @@ function formPayload(form) {
   return p;
 }
 const bind = {
+  summary() {
+    drawSummary();
+    const go = async () => { SUMQ = { days: +document.getElementById('sf-days').value, org: document.getElementById('sf-org').value };
+      main.style.opacity = .55; try { await route(); } finally { main.style.opacity = 1; } };
+    document.getElementById('sf-days').onchange = go;
+    document.getElementById('sf-org').onchange = go;
+    document.getElementById('sf-csv').onclick = summaryCsv;
+    document.getElementById('sf-print').onclick = () => window.print();
+  },
   dashboard() {
+    if (TR) { drawTrendCharts(TR, 'tr-'); bindChartToggles(); }
     document.getElementById('refresh').onclick = () => route().then(() => toast('Dashboard updated'));
     main.querySelectorAll('[data-jump]').forEach(a => a.onclick = e => { e.preventDefault(); document.getElementById(a.dataset.jump).scrollIntoView({ behavior: 'smooth' }); });
     main.querySelectorAll('[data-smv]').forEach(b => b.onclick = () => {

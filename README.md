@@ -60,6 +60,30 @@ A slaughter batch holds `head count × usable kg per animal`: poultry 1.6, cattl
 
 Demo: as Dapur Nusantara, try 2,000 × 1 kg packs from AS-2612-002 (1,230 kg left).
 
+### Executive summary and trend charts
+**Portal → Summary** (admin, authority and viewer accounts) gives one page for management:
+- **Filters:** period (7 days to 12 months) and facility, at the top.
+- **Headline numbers:**
+  - the share of product lots that verify as halal;
+  - animals slaughtered, halal meat produced, packs labelled, consumer scans and consumer reports.
+  - Each has a sparkline and the change against the previous period (shown only when the ledger covers that period).
+- **Key points:** short sentences generated from the data.
+- **Six related charts:**
+  - halal meat by species;
+  - product lots by consumer result;
+  - scans per day;
+  - most-scanned products;
+  - consumer reports by type and follow-up status;
+  - premises standing and inspection pass rate.
+- **Facility table:** packs, verification rate, mass-balance use, scans, reports and last inspection.
+
+Every chart has a hover tooltip and a **Table** view. **Download CSV** exports the figures, and **Print / save PDF** gives a clean printed report.
+The dashboard shows three of the charts for the last 8 weeks.
+Facility accounts do not see network-wide figures.
+
+Charts are plain SVG (`app/static/charts.js`, no libraries). Colours follow a colour-blind-checked palette: species keep fixed colours, and consumer results use status colours that always come with an icon.
+The demo seed adds 90 days of routine, fictional production (lots `HC-0101`…), scans and reports, so the charts have a trend to show. The consumer page still offers only the six demo stories.
+
 ### Backups
 `scripts/backup.py --dest DIR --keep 14` writes `halal-chain-<time>.tar.gz` (mode 0600) holding the ledger, keys, accounts, files and the scan/report databases. SQLite files are copied safely while the app runs.
 `deploy/halal-chain-backup.{service,timer}` run it daily at 03:15. The archives hold signing keys and password hashes, so keep off-site copies somewhere private.

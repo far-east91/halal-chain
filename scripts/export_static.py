@@ -94,7 +94,7 @@ def main():
         mark_docs(r["journey"])
         dump(f"data/verify/{code}.json", r)
         segno.make(f"{site_url}/v/{code}/", error="m").save(os.path.join(a.out, "qr", f"{code}.svg"), scale=6, border=2)
-    dump("data/products.json", [{"code": k, "name": v["product_name"]} for k, v in st.items.items() if v["kind"] == "lot"])
+    dump("data/products.json", [{"code": k, "name": v["product_name"], "featured": k in S.FEATURED} for k, v in st.items.items() if v["kind"] == "lot"])
     dump("data/chain.json", chain)
     dump("data/directory.json", {"today": str(today), "facilities": C.directory(st, today)})
 
