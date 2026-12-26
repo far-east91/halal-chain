@@ -300,7 +300,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/logout":
             u = AUTH.session_user(self.headers.get("Cookie"))
             if u:
-                AUTH.log("logout", u, self.ip())
+                AUTH.log("logout", u["username"], self.ip())
             return self.redirect("/login?bye=1", self.cookie("", 0))
         if p in ("/portal", "/portal/"):
             if self.authed(page=True):
